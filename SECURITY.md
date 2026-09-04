@@ -5,6 +5,7 @@ reporting](https://github.com/olujicz/macmix/security/advisories/new) for this
 repository.
 
 GitHub's private-reporting option must be enabled before public launch. If the
-private-reporting option is unavailable, contact the maintainer privately
-through the [GitHub profile](https://github.com/olujicz) and request a secure
-channel. Never disclose exploit details publicly, including in an issue.
+private-reporting option is unavailable, open a public issue titled `Private
+security contact requested` with no vulnerability details, and ask the
+maintainer to provide a secure private channel. Never disclose exploit details
+publicly, including in an issue.

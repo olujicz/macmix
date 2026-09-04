@@ -89,12 +89,13 @@ unavailable volume UI, such as `n/a` and a disabled bar; when it does not
 expose mute, the status shows `MUTE N/A`. Each unavailable action shows a
 warning instead of silently affecting another output.
 
-The layout adapts to narrow and short terminals: all outputs remain usable,
-the focused-output view and compact summary preserve the essential controls,
-bar height adapts to available space, and the help/footer content wraps or
-reduces to essential bindings when needed. The selected output gets an accent
-frame and scale markers, fixed-level outputs are marked with `⊘`, and changing
-the default output shows a short confirmation.
+The layout adapts to narrow and short terminals. At supported widths, all
+outputs remain usable; narrower terminals use a focused-output view and compact
+summary, while a terminal below the minimum required width shows a resize
+prompt. Bar height adapts to available space, and the help/footer content
+wraps or reduces to essential bindings when needed. The selected output gets an
+accent frame and scale markers, fixed-level outputs are marked with `⊘`, and
+changing the default output shows a short confirmation.
 
 ## Architecture
 

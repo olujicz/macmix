@@ -62,7 +62,8 @@ func TestCoreAudioBackendWatchesAndReleasesListeners(t *testing.T) {
 }
 
 // This one moves the machine's actual output volume, so it stays opt-in.
-// Run it with MACMIX_LIVE_AUDIO=1 go test -run Live ./...
+// Run it with:
+// MACMIX_LIVE_AUDIO=1 just test -run TestCoreAudioNotifiesOnExternalVolumeChange
 func TestCoreAudioNotifiesOnExternalVolumeChange(t *testing.T) {
 	if os.Getenv("MACMIX_LIVE_AUDIO") != "1" {
 		t.Skip("set MACMIX_LIVE_AUDIO=1 to run tests that change the system volume")
