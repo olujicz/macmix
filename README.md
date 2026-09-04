@@ -44,7 +44,7 @@ The default test suite does not change the machine's audio state. Live Core
 Audio tests are opt-in and can move the real output volume:
 
 ```sh
-MACMIX_LIVE_AUDIO=1 just test -run Live
+MACMIX_LIVE_AUDIO=1 just test -run TestCoreAudioNotifiesOnExternalVolumeChange
 ```
 
 ## Controls
@@ -83,10 +83,11 @@ initial load, queued volume write, or other output action is pending, so it
 does not overwrite the optimistic preview. Volume changes are coalesced per
 output and focus remains responsive while a write is in flight.
 
-Fixed-level outputs remain visible. When Core Audio does not expose software
-volume or mute control, MacMix shows the output as unavailable (`n/a` and
-`⊘`) instead of rendering it as a zero-volume output; the corresponding action
-shows a warning.
+Fixed-level outputs remain visible. Volume and mute availability are
+independent: when Core Audio does not expose software volume, MacMix shows the
+unavailable volume UI, such as `n/a` and a disabled bar; when it does not
+expose mute, the status shows `MUTE N/A`. Each unavailable action shows a
+warning instead of silently affecting another output.
 
 The layout adapts to narrow and short terminals: all outputs remain usable,
 the focused-output view and compact summary preserve the essential controls,

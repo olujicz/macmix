@@ -23,7 +23,7 @@ just run
 For focused work, run the smallest relevant package or test, for example:
 
 ```sh
-go test ./internal/tui -run TestName
+go test ./internal/tui -run TestViewFitsConfiguredTerminalBounds
 go test ./internal/audio
 go test ./internal/coreaudio
 ```
@@ -45,7 +45,7 @@ Tests that exercise live Core Audio are opt-in because they can change the
 machine's output volume:
 
 ```sh
-MACMIX_LIVE_AUDIO=1 just test -run Live
+MACMIX_LIVE_AUDIO=1 just test -run TestCoreAudioNotifiesOnExternalVolumeChange
 ```
 
 Only use that command when you intend to modify the selected machine's audio
