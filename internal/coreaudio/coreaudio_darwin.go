@@ -779,13 +779,15 @@ import (
 	"context"
 	"fmt"
 	"unsafe"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 type coreAudioBackend struct{}
 
-func newCoreAudioBackend() MixerBackend { return coreAudioBackend{} }
+func NewBackend() audio.Backend { return coreAudioBackend{} }
 
-func (coreAudioBackend) List(ctx context.Context) ([]Device, error) {
+func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -800,14 +802,14 @@ func (coreAudioBackend) List(ctx context.Context) ([]Device, error) {
 	defer C.macmix_free_devices(records, count)
 
 	items := unsafe.Slice(records, int(count))
-	devices := make([]Device, 0, len(items))
+	devices := make([]audio.Device, 0, len(items))
 	for _, item := range items {
-		device := Device{
+		device := audio.Device{
 			UID:             C.GoString(item.uid),
 			Name:            C.GoString(item.name),
 			IsAlive:         item.is_alive != 0,
 			IsDefaultOutput: item.is_default_output != 0,
-			Output:          &OutputState{Channels: int(item.output_channels)},
+			Output:          &audio.OutputState{Channels: int(item.output_channels)},
 		}
 		if item.has_volume != 0 {
 			volume := float64(item.volume)
@@ -871,7 +873,7 @@ func (coreAudioBackend) SetVolume(ctx context.Context, uid string, percent int) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	percent = clampPercent(percent)
+	percent = audio.ClampPercent(percent)
 	uidPtr := C.CString(uid)
 	defer C.free(unsafe.Pointer(uidPtr))
 	return callCoreAudioMutation("set volume", func(message **C.char) C.int {

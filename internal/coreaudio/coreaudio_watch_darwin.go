@@ -18,7 +18,11 @@ import "C"
 import (
 	"context"
 	"sync"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
+
+var _ audio.Watcher = coreAudioBackend{}
 
 // coreAudioWatchers fans Core Audio property notifications out to every
 // subscriber. notifyMu guards the subscriber set and is the only lock a Core

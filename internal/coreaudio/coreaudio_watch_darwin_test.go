@@ -9,15 +9,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 // The Core Audio backend must offer the optional watch capability, and
 // registering and releasing listeners must be safe to repeat.
 func TestCoreAudioBackendWatchesAndReleasesListeners(t *testing.T) {
-	backend := newCoreAudioBackend()
-	watcher, ok := backend.(MixerWatcher)
+	backend := NewBackend()
+	watcher, ok := backend.(audio.Watcher)
 	if !ok {
-		t.Fatal("Core Audio backend does not implement MixerWatcher")
+		t.Fatal("Core Audio backend does not implement audio.Watcher")
 	}
 	closer, ok := backend.(interface{ Close() error })
 	if !ok {
@@ -76,12 +78,12 @@ func TestCoreAudioNotifiesOnExternalVolumeChange(t *testing.T) {
 	}
 	defer setSystemVolume(original)
 
-	backend := newCoreAudioBackend()
+	backend := NewBackend()
 	defer backend.(interface{ Close() error }).Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changes, err := backend.(MixerWatcher).Watch(ctx)
+	changes, err := backend.(audio.Watcher).Watch(ctx)
 	if err != nil {
 		t.Skipf("Core Audio is unavailable on this host: %v", err)
 	}

@@ -5,15 +5,17 @@ package coreaudio
 import (
 	"context"
 	"errors"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 var errCoreAudioUnavailable = errors.New("MacMix requires macOS with CGO enabled")
 
 type unavailableBackend struct{}
 
-func newCoreAudioBackend() MixerBackend { return unavailableBackend{} }
+func NewBackend() audio.Backend { return unavailableBackend{} }
 
-func (unavailableBackend) List(context.Context) ([]Device, error) {
+func (unavailableBackend) List(context.Context) ([]audio.Device, error) {
 	return nil, errCoreAudioUnavailable
 }
 
