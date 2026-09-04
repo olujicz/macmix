@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package main
+package coreaudio
 
 /*
 #cgo darwin LDFLAGS: -framework CoreAudio -framework CoreFoundation

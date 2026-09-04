@@ -1,6 +1,6 @@
 //go:build !darwin || !cgo
 
-package main
+package coreaudio
 
 import (
 	"context"

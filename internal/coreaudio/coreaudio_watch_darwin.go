@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package main
+package coreaudio
 
 // This file carries the //export callback, so cgo compiles its preamble as a
 // second translation unit. It must therefore declare the watch entry points
