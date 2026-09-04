@@ -6,6 +6,8 @@ import (
 	"os"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/olujicz/macmix/internal/coreaudio"
+	"github.com/olujicz/macmix/internal/tui"
 )
 
 func main() {
@@ -18,13 +20,13 @@ func main() {
 }
 
 func run() error {
-	backend := newCoreAudioBackend()
+	backend := coreaudio.NewBackend()
 	// Release any Core Audio listeners the backend registered, on every exit
 	// path including a failed run.
 	if closer, ok := backend.(io.Closer); ok {
 		defer closer.Close()
 	}
 
-	_, err := tea.NewProgram(newModel(backend)).Run()
+	_, err := tea.NewProgram(tui.NewModel(backend)).Run()
 	return err
 }
