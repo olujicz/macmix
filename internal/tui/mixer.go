@@ -352,6 +352,7 @@ func newModel(client audio.Backend) model {
 	return model{client: client, loading: true, helpView: helpView}
 }
 
+// NewModel creates the mixer TUI backed by an audio.Backend.
 func NewModel(client audio.Backend) tea.Model { return newModel(client) }
 
 func (m *model) clearStatus() {
