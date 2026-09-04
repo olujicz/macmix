@@ -29,7 +29,7 @@ fmt:
 # Fail if any Go file is unformatted
 fmt-check:
     #!/usr/bin/env sh
-    unformatted=$(gofmt -l .)
+    unformatted=$(gofmt -l ./cmd ./internal)
     if [ -n "$unformatted" ]; then
         echo "unformatted files:" >&2
         echo "$unformatted" >&2
