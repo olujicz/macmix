@@ -1,0 +1,16 @@
+# Workspace-only instructions and design artifacts.
+AGENTS.md
+docs/
+.worktrees/
+
+# Generated binaries and Go build/test output.
+/bin/
+/macmix
+*.test
+*.out
+coverage.out
+
+# Local tooling and operating-system files.
+.DS_Store
+.idea/
+.vscode/

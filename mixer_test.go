@@ -1,0 +1,1411 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	imagecolor "image/color"
+	"regexp"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/compat"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func TestVisibleOutputsKeepsLiveOutputDevicesOnly(t *testing.T) {
+	devices := []Device{
+		{UID: "speakers", Name: "Mac mini Speakers", IsAlive: true, Output: &OutputState{}},
+		{UID: "mic", Name: "Microphone", IsAlive: true, Output: nil},
+		{UID: "gone", Name: "Disconnected DAC", IsAlive: false, Output: &OutputState{}},
+	}
+
+	outputs := visibleOutputs(devices)
+	if len(outputs) != 1 || outputs[0].UID != "speakers" {
+		t.Fatalf("visibleOutputs() = %#v, want only speakers", outputs)
+	}
+}
+
+func TestVolumePercentRoundsScalarVolume(t *testing.T) {
+	volume := 0.335
+	if got := volumePercent(&volume); got != 34 {
+		t.Fatalf("volumePercent(0.335) = %d, want 34", got)
+	}
+
+	if got := volumePercent(nil); got != -1 {
+		t.Fatalf("volumePercent(nil) = %d, want -1", got)
+	}
+}
+
+func TestAdjustVolumeClampsToSystemVolumeBounds(t *testing.T) {
+	if got := adjustedVolume(98, 5); got != 100 {
+		t.Fatalf("adjustedVolume(98, 5) = %d, want 100", got)
+	}
+	if got := adjustedVolume(2, -5); got != 0 {
+		t.Fatalf("adjustedVolume(2, -5) = %d, want 0", got)
+	}
+}
+
+func TestVerticalBarFillsFromBottom(t *testing.T) {
+	got := verticalBar(50, 4)
+	want := []bool{false, false, true, true}
+
+	if len(got) != len(want) {
+		t.Fatalf("verticalBar() returned %d rows, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("verticalBar()[%d] = %t, want %t", i, got[i], want[i])
+		}
+	}
+}
+
+func TestFocusedBarCellUsesAccentFrameWithoutRailOrReverseVideo(t *testing.T) {
+	volume := 0.5
+	device := Device{
+		Name:   "External Headphones",
+		Output: &OutputState{Volume: &volume},
+	}
+
+	focused := (model{}).renderBarCell(device, 4, true, false, columnWidth)
+	if strings.Contains(focused, "▌") {
+		t.Fatalf("focused bar cell = %q, should not contain redundant focus rail", focused)
+	}
+	if strings.Contains(focused, "\x1b[7m") {
+		t.Fatalf("focused bar cell = %q, want no reverse-video styling", focused)
+	}
+	if !strings.Contains(focused, "│") {
+		t.Fatalf("focused bar cell = %q, want framed bar", focused)
+	}
+
+	normal := (model{}).renderBarCell(device, 4, false, false, columnWidth)
+	if strings.Contains(normal, "▌") {
+		t.Fatalf("normal bar cell = %q, should not contain focus rail", normal)
+	}
+}
+
+func TestBarCellHasFrameCaps(t *testing.T) {
+	volume := 0.5
+	device := Device{Output: &OutputState{Volume: &volume}}
+
+	top := (model{}).renderBarCell(device, 0, false, false, columnWidth)
+	bottom := (model{}).renderBarCell(device, barHeight-1, false, false, columnWidth)
+	if !strings.Contains(top, "┌") || !strings.Contains(top, "┐") {
+		t.Fatalf("top bar cell = %q, want rounded top frame", top)
+	}
+	if !strings.Contains(bottom, "└") || !strings.Contains(bottom, "┘") {
+		t.Fatalf("bottom bar cell = %q, want rounded bottom frame", bottom)
+	}
+}
+
+func TestHeaderShowsDefaultOutputInCompactStatusLine(t *testing.T) {
+	volume := 0.28
+	muted := false
+	m := model{
+		width: 80,
+		devices: []Device{{
+			Name:            "External Headphones",
+			IsDefaultOutput: true,
+			Output:          &OutputState{Volume: &volume, Muted: &muted},
+		}},
+	}
+
+	header := m.renderHeader()
+	for _, want := range []string{"MACMIX", "DEFAULT:", "External Headphones", "28%", "unmuted"} {
+		if !strings.Contains(header, want) {
+			t.Errorf("header = %q, want it to contain %q", header, want)
+		}
+	}
+}
+
+func TestHeaderFitsNarrowTerminalWidth(t *testing.T) {
+	volume := 0.25
+	muted := false
+	m := model{
+		width: 40,
+		devices: []Device{{
+			Name:            "External Headphones",
+			IsDefaultOutput: true,
+			Output:          &OutputState{Volume: &volume, Muted: &muted},
+		}},
+	}
+
+	if got := lipgloss.Width(m.renderHeader()); got > m.width {
+		t.Fatalf("header width = %d, want at most %d", got, m.width)
+	}
+}
+
+func TestFooterUsesCompactKeyHints(t *testing.T) {
+	footer := ansi.Strip((model{}).renderFooter())
+	if strings.Contains(footer, "(default)") {
+		t.Fatalf("footer = %q, should omit redundant default qualifier", footer)
+	}
+	for _, want := range []string{"↑↓ / k j volume", "←→ / h l focus", "Enter switch", "m mute", "? help", "q quit"} {
+		if !strings.Contains(footer, want) {
+			t.Errorf("footer = %q, want it to contain %q", footer, want)
+		}
+	}
+}
+
+func TestResponsiveFooterKeepsEveryActionVisible(t *testing.T) {
+	for _, width := range []int{40, 60, 80} {
+		footer := ansi.Strip((model{width: width}).renderFooter())
+		for _, want := range []string{"volume", "focus", "switch", "mute", "refresh", "help", "quit"} {
+			if !strings.Contains(footer, want) {
+				t.Errorf("width %d footer = %q, want %q", width, footer, want)
+			}
+		}
+		for lineNumber, line := range strings.Split(footer, "\n") {
+			if got := lipgloss.Width(line); got > width {
+				t.Errorf("width %d footer line %d = %d columns, want at most %d", width, lineNumber+1, got, width)
+			}
+		}
+		if strings.Contains(footer, "…") {
+			t.Errorf("width %d footer = %q, should wrap instead of truncating", width, footer)
+		}
+	}
+}
+
+func TestFixedLevelOutputUsesDisabledBarAndStatus(t *testing.T) {
+	device := Device{
+		Name:   "HDMI Display",
+		Output: &OutputState{Channels: 2},
+	}
+	m := model{devices: []Device{device}}
+
+	cell := m.renderBarCell(device, 4, false, false, columnWidth)
+	if !strings.Contains(cell, "·") {
+		t.Fatalf("fixed-level bar cell = %q, want disabled glyphs", cell)
+	}
+	if strings.Contains(cell, "░") {
+		t.Fatalf("fixed-level bar cell = %q, should not look like zero volume", cell)
+	}
+	if !strings.Contains(m.renderColumns(), "FIXED") {
+		t.Fatalf("fixed-level columns = %q, want FIXED status", m.renderColumns())
+	}
+}
+
+func TestBusyOutputUsesVisualIndicatorWithoutStatusText(t *testing.T) {
+	volume := 0.5
+	m := model{
+		selected: 0,
+		busyUID:  "speakers",
+		devices: []Device{{
+			UID:    "speakers",
+			Name:   "Speakers",
+			Output: &OutputState{Volume: &volume},
+		}},
+	}
+
+	columns := m.renderColumns()
+	if strings.Contains(columns, "UPDATING") {
+		t.Fatalf("columns = %q, should omit busy status text", columns)
+	}
+}
+
+func TestMutedBarUsesDistinctPatternedFill(t *testing.T) {
+	volume := 0.5
+	muted := true
+	device := Device{
+		Output: &OutputState{Volume: &volume, Muted: &muted},
+	}
+
+	cell := (model{}).renderBarCell(device, barHeight-2, false, false, columnWidth)
+	if !strings.Contains(cell, "▒") {
+		t.Fatalf("muted bar cell = %q, want patterned muted fill", cell)
+	}
+	if strings.Contains(cell, "█") {
+		t.Fatalf("muted bar cell = %q, should not use active fill glyph", cell)
+	}
+}
+
+func TestFocusedVolumeBarShowsScaleMarkers(t *testing.T) {
+	volume := 0.5
+	device := Device{Output: &OutputState{Volume: &volume}}
+
+	top := ansi.Strip((model{}).renderBarCell(device, 0, true, false, columnWidth))
+	middle := ansi.Strip((model{}).renderBarCell(device, (barHeight-1)/2, true, false, columnWidth))
+	bottom := ansi.Strip((model{}).renderBarCell(device, barHeight-1, true, false, columnWidth))
+	for name, row := range map[string]string{"top": top, "middle": middle, "bottom": bottom} {
+		if !strings.Contains(row, map[string]string{"top": "100", "middle": "50", "bottom": "0"}[name]) {
+			t.Errorf("%s scale row = %q, want its scale marker", name, row)
+		}
+	}
+}
+
+func TestScaleMarkerUsesVisualMiddleRowForEvenBars(t *testing.T) {
+	if got := scaleMarker(4, 10); got != " 50" {
+		t.Fatalf("scaleMarker(4, 10) = %q, want midpoint marker", got)
+	}
+	if got := scaleMarker(5, 10); got == " 50" {
+		t.Fatalf("scaleMarker(5, 10) = %q, want midpoint marker one row higher", got)
+	}
+}
+
+func TestColumnMetadataAlignsWithSliderBody(t *testing.T) {
+	volume := 0.25
+	device := Device{
+		IsDefaultOutput: true,
+		Name:            "Focused Output",
+		Output:          &OutputState{Volume: &volume},
+	}
+	columns := ansi.Strip((model{selected: 0}).renderDeviceColumns([]Device{device}, 0, columnWidth))
+	lines := strings.Split(columns, "\n")
+
+	volumeLine := lines[1+barHeight]
+	if got := strings.Index(volumeLine, "25%"); got != 9 {
+		t.Fatalf("volume starts at column %d, want slider-aligned column 9: %q", got, volumeLine)
+	}
+
+	roleLine := lines[2+barHeight]
+	if got := strings.Index(roleLine, "DEFAULT"); got != 7 {
+		t.Fatalf("role starts at column %d, want slider-aligned column 7: %q", got, roleLine)
+	}
+}
+
+func TestLongDeviceNamesKeepTheirDistinguishingSuffix(t *testing.T) {
+	got := truncateDeviceName("Left Channel Headphones", 14)
+	if got != "Left Ch…phones" {
+		t.Fatalf("truncateDeviceName() = %q, want %q", got, "Left Ch…phones")
+	}
+}
+
+func TestFixedOutputTitleShowsUnavailableVolumeIndicator(t *testing.T) {
+	device := Device{Name: "HDMI Display", Output: &OutputState{Channels: 2}}
+	columns := ansi.Strip((model{}).renderDeviceColumns([]Device{device}, 0, columnWidth))
+	if !strings.Contains(columns, "⊘") {
+		t.Fatalf("fixed output columns = %q, want unavailable-volume indicator", columns)
+	}
+}
+
+// Focus must be carried by the frame alone. The bar body legitimately paints
+// the track background, so this compares the focused and unfocused bodies
+// rather than banning backgrounds outright.
+func TestFocusedColumnUsesForegroundFocusWithoutBackgroundTint(t *testing.T) {
+	volume := 0.5
+	device := Device{Output: &OutputState{Volume: &volume}}
+
+	focused := backgroundsIn((model{}).renderBarCell(device, 4, true, false, columnWidth))
+	normal := backgroundsIn((model{}).renderBarCell(device, 4, false, false, columnWidth))
+	if focused != normal {
+		t.Fatalf("focused bar backgrounds = %q, unfocused = %q, want focus carried by the frame alone", focused, normal)
+	}
+}
+
+// backgroundsIn joins every background colour in a rendered string, so two
+// renders can be compared on background alone. The leading delimiter keeps a
+// foreground such as "38;2;148;163;184" from matching on its own "48;".
+func backgroundsIn(rendered string) string {
+	colors := []string{}
+	for _, match := range backgroundColor.FindAllStringSubmatch(rendered, -1) {
+		colors = append(colors, match[1])
+	}
+	return strings.Join(colors, " ")
+}
+
+var backgroundColor = regexp.MustCompile(`(?:\x1b\[|;)(48;(?:2;\d+;\d+;\d+|5;\d+))`)
+
+func TestStatusRowsSeparateRoleAndMute(t *testing.T) {
+	volume := 0.5
+	muted := true
+	device := Device{
+		IsDefaultOutput: true,
+		Output:          &OutputState{Volume: &volume, Muted: &muted},
+	}
+
+	role, state := renderStatusRows(device, columnWidth)
+	for name, row := range map[string]string{"role": role, "state": state} {
+		if lipgloss.Width(row) != columnWidth {
+			t.Fatalf("%s row width = %d, want %d", name, lipgloss.Width(row), columnWidth)
+		}
+	}
+	if !strings.Contains(role, "DEFAULT") || strings.Contains(role, "MUTED") {
+		t.Fatalf("role row = %q, want DEFAULT without MUTED", role)
+	}
+	if !strings.Contains(state, "MUTED") || strings.Contains(state, "DEFAULT") {
+		t.Fatalf("state row = %q, want MUTED without DEFAULT", state)
+	}
+}
+
+func TestVolumeBarBandsUseEightyOneAndNinetyFiveThresholds(t *testing.T) {
+	for row, want := range map[int]string{
+		3: "green",
+		2: "green",
+		1: "amber",
+		0: "red",
+	} {
+		if got := volumeBand(100, row, barHeight); got != want {
+			t.Errorf("volumeBand(100, %d, %d) = %q, want %q", row, barHeight, got, want)
+		}
+	}
+}
+
+func TestVolumeBarStartsAmberAtEightyOnePercent(t *testing.T) {
+	if got := volumeBand(80, 2, barHeight); got != "green" {
+		t.Fatalf("volumeBand(80, 2, %d) = %q, want green", barHeight, got)
+	}
+	if got := volumeBand(81, 2, barHeight); got != "amber" {
+		t.Fatalf("volumeBand(81, 2, %d) = %q, want amber", barHeight, got)
+	}
+}
+
+func TestVolumeBarDoesNotWarnBelowAmberThreshold(t *testing.T) {
+	if got := volumeBand(70, 2, barHeight); got != "green" {
+		t.Fatalf("volumeBand(70, 2, %d) = %q, want green", barHeight, got)
+	}
+}
+
+func TestMuteStylesUsePurpleInsteadOfWarningRed(t *testing.T) {
+	for name, style := range map[string]lipgloss.Style{
+		"muted bar":    barMutedFilledStyle,
+		"muted status": mutedStatusStyle,
+	} {
+		color, ok := style.GetForeground().(compat.AdaptiveColor)
+		if !ok {
+			t.Fatalf("%s foreground has type %T, want compat.AdaptiveColor", name, style.GetForeground())
+		}
+		if color.Dark == nil || color.Light == nil {
+			t.Errorf("%s colors = %#v, want light and dark purple values", name, color)
+		}
+	}
+}
+
+func TestBackgroundColorMessageUpdatesAdaptiveStyles(t *testing.T) {
+	wasDark := compat.HasDarkBackground
+	defer func() { compat.HasDarkBackground = wasDark }()
+
+	m := newModel(nil)
+	updated, _ := m.Update(tea.BackgroundColorMsg{Color: imagecolor.RGBA{R: 255, G: 255, B: 255, A: 255}})
+	if compat.HasDarkBackground {
+		t.Fatal("light background message left adaptive palette in dark mode")
+	}
+	if updated.(model).helpView.Styles.ShortKey.GetForeground() == nil {
+		t.Fatal("light background message removed help key styling")
+	}
+
+	_, _ = updated.Update(tea.BackgroundColorMsg{Color: imagecolor.RGBA{A: 255}})
+	if !compat.HasDarkBackground {
+		t.Fatal("dark background message left adaptive palette in light mode")
+	}
+}
+
+func TestViewUsesDeclarativeAlternateScreen(t *testing.T) {
+	view := (model{}).View()
+	if !view.AltScreen {
+		t.Fatal("view.AltScreen = false, want declarative alternate-screen mode")
+	}
+}
+
+func TestViewFitsConfiguredTerminalBounds(t *testing.T) {
+	volume := 0.5
+	cases := []struct {
+		name   string
+		width  int
+		height int
+		count  int
+	}{
+		{name: "wide normal", width: 100, height: 24, count: 3},
+		{name: "short normal", width: 60, height: 16, count: 3},
+		{name: "short narrow", width: 40, height: 14, count: 3},
+		{name: "tiny", width: 20, height: 12, count: 2},
+		{name: "minimal", width: 20, height: 5, count: 2},
+		{name: "single row", width: 20, height: 1, count: 2},
+		{name: "very narrow", width: 8, height: 6, count: 1},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			devices := make([]Device, test.count)
+			for index := range devices {
+				devices[index] = Device{
+					Name:   fmt.Sprintf("Output %d", index+1),
+					Output: &OutputState{Volume: &volume},
+				}
+			}
+			m := model{width: test.width, height: test.height, devices: devices}
+			content := m.View().Content
+			lines := strings.Split(content, "\n")
+			if len(lines) > test.height {
+				t.Fatalf("view height = %d, want at most %d\n%s", len(lines), test.height, content)
+			}
+			for lineNumber, line := range lines {
+				if got := lipgloss.Width(line); got > test.width {
+					t.Fatalf("line %d width = %d, want at most %d: %q", lineNumber+1, got, test.width, line)
+				}
+			}
+		})
+	}
+}
+
+func TestCenterBlockPadsContentWithinTerminalWidth(t *testing.T) {
+	got := centerBlock("AA\nBBBB", 10)
+	want := "   AA\n   BBBB"
+	if got != want {
+		t.Fatalf("centerBlock() = %q, want %q", got, want)
+	}
+}
+
+func TestViewCentersMixerColumnsHorizontally(t *testing.T) {
+	volume := 0.5
+	m := model{
+		width: 100,
+		devices: []Device{
+			{Name: "Speakers", Output: &OutputState{Volume: &volume}},
+			{Name: "Headphones", Output: &OutputState{Volume: &volume}},
+			{Name: "HDMI", Output: &OutputState{Volume: &volume}},
+		},
+	}
+
+	var barLine string
+	for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if strings.Contains(line, "┌") {
+			barLine = line
+			break
+		}
+	}
+	if barLine == "" {
+		t.Fatal("view has no mixer bar row")
+	}
+
+	// Derive the expected position rather than hardcoding it, so the test
+	// tracks the layout instead of one particular column width.
+	width := m.columnWidthFor(len(m.devices))
+	block := len(m.devices)*width + 2*(len(m.devices)-1)
+	want := (m.width-block)/2 + (width-(barWidth+6))/2
+
+	firstMarker := strings.Index(barLine, "100")
+	if firstMarker != want {
+		t.Fatalf("first scale marker column = %d, want centered column %d: %q", firstMarker, want, barLine)
+	}
+	if left := (m.width - block) / 2; left <= 0 || left*2 > m.width {
+		t.Fatalf("column block of %d in a %d-wide view is not centred", block, m.width)
+	}
+}
+
+func TestViewCentersHeaderAndFooterHorizontally(t *testing.T) {
+	volume := 0.5
+	muted := false
+	m := model{
+		width: 100,
+		devices: []Device{{
+			Name:            "External Headphones",
+			IsDefaultOutput: true,
+			Output:          &OutputState{Volume: &volume, Muted: &muted},
+		}},
+	}
+
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	headerWidth := lipgloss.Width(ansi.Strip(m.renderHeader()))
+	wantHeaderLeading := (m.width-headerWidth)/2 + 1 // renderHeader starts with one space.
+	headerLeading := len(lines[0]) - len(strings.TrimLeft(lines[0], " "))
+	if headerLeading != wantHeaderLeading {
+		t.Fatalf("header leading spaces = %d, want %d: %q", headerLeading, wantHeaderLeading, lines[0])
+	}
+
+	footerContent := ansi.Strip(m.renderFooter())
+	footerLines := strings.Split(footerContent, "\n")
+	footerWidth := 0
+	for _, line := range footerLines {
+		footerWidth = maxInt(footerWidth, lipgloss.Width(line))
+	}
+	var footerLine string
+	for _, line := range lines {
+		if strings.Contains(line, "volume") {
+			footerLine = line
+			break
+		}
+	}
+	if footerLine == "" {
+		t.Fatal("view has no footer help row")
+	}
+	footerLeading := len(footerLine) - len(strings.TrimLeft(footerLine, " "))
+	wantFooterLeading := (m.width - footerWidth) / 2
+	if footerLeading != wantFooterLeading {
+		t.Fatalf("footer leading spaces = %d, want %d: %q", footerLeading, wantFooterLeading, footerLine)
+	}
+}
+
+func TestHelpFooterFitsNarrowTerminalWidth(t *testing.T) {
+	m := model{width: 14}
+	if got := lipgloss.Width(m.renderHelpFooter()); got > m.width {
+		t.Fatalf("help footer width = %d, want at most %d", got, m.width)
+	}
+}
+
+func TestHelpViewFitsShortTerminalHeight(t *testing.T) {
+	for _, height := range []int{10, 5, 1} {
+		m := model{width: 40, height: height, showHelp: true}
+		if got := len(strings.Split(m.View().Content, "\n")); got > m.height {
+			t.Fatalf("help view height = %d, want at most %d at terminal height %d", got, m.height, height)
+		}
+	}
+}
+
+func TestFocusedColumnUsesFrameWithoutStructuralMarker(t *testing.T) {
+	volume := 0.5
+	m := model{
+		selected: 0,
+		devices: []Device{{
+			Name:   "Speakers",
+			Output: &OutputState{Volume: &volume},
+		}},
+	}
+
+	columns := m.renderColumns()
+	if strings.Contains(columns, ">") {
+		t.Fatalf("columns = %q, want focus shown without a title marker", columns)
+	}
+}
+
+func TestCompactFocusedOutputOmitsStructuralMarker(t *testing.T) {
+	volume := 0.5
+	m := model{
+		selected: 0,
+		devices:  []Device{{Name: "Headphones", Output: &OutputState{Volume: &volume}}},
+	}
+
+	if summary := m.renderCompactTerminal(); strings.Contains(summary, ">") {
+		t.Fatalf("compact summary = %q, want focus without a title marker", summary)
+	}
+}
+
+func TestUnknownMuteStateIsExplicit(t *testing.T) {
+	volume := 0.5
+	device := Device{Output: &OutputState{Volume: &volume}}
+	_, state := renderStatusRows(device, columnWidth)
+
+	if !strings.Contains(state, "MUTE N/A") {
+		t.Fatalf("state row = %q, want explicit MUTE N/A state", state)
+	}
+}
+
+func TestUnavailableVolumeUsesNeutralNotice(t *testing.T) {
+	m := model{
+		selected: 0,
+		devices: []Device{{
+			Name:   "HDMI Display",
+			Output: &OutputState{Channels: 2},
+		}},
+	}
+
+	if cmd := m.adjustFocusedVolume(volumeStep); cmd != nil {
+		t.Fatal("adjustFocusedVolume() returned a command for a fixed-level output")
+	}
+	if m.err != nil {
+		t.Fatalf("fixed-level volume error = %v, want neutral notice", m.err)
+	}
+	if !strings.Contains(m.notice, "Volume unavailable") {
+		t.Fatalf("notice = %q, want volume-unavailable guidance", m.notice)
+	}
+	if got := m.renderStatusLine(); !strings.Contains(got, "Volume unavailable") {
+		t.Fatalf("status line = %q, want visible guidance", got)
+	}
+}
+
+func TestUnavailableMuteUsesNeutralNotice(t *testing.T) {
+	m := model{
+		selected: 0,
+		devices: []Device{{
+			Name:   "HDMI Display",
+			Output: &OutputState{Channels: 2},
+		}},
+	}
+
+	if cmd := m.toggleFocusedMute(); cmd != nil {
+		t.Fatal("toggleFocusedMute() returned a command without mute state")
+	}
+	if m.err != nil {
+		t.Fatalf("mute unavailable error = %v, want neutral notice", m.err)
+	}
+	if !strings.Contains(m.notice, "Mute unavailable") {
+		t.Fatalf("notice = %q, want mute-unavailable guidance", m.notice)
+	}
+}
+
+func TestHelpIsGeneratedFromCentralKeyMap(t *testing.T) {
+	m := model{width: 100}
+	help := m.renderHelp()
+	for _, want := range []string{"volume", "previous output", "next output", "switch", "mute", "refresh", "quit"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help = %q, want %q from central key map", help, want)
+		}
+	}
+}
+
+func TestNarrowHelpStacksAllGeneratedKeyGroups(t *testing.T) {
+	m := model{width: 40}
+	help := m.renderHelp()
+	for _, want := range []string{"volume up", "previous output", "switch", "mute", "refresh", "quit"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("narrow help = %q, want %q", help, want)
+		}
+	}
+}
+
+func TestNarrowTerminalShowsFocusedOutputInsteadOfOnlyResizeWarning(t *testing.T) {
+	volume := 0.5
+	m := model{
+		width:    40,
+		selected: 1,
+		devices: []Device{
+			{Name: "Speakers", Output: &OutputState{Volume: &volume}},
+			{Name: "Headphones", Output: &OutputState{Volume: &volume}},
+			{Name: "HDMI", Output: &OutputState{Volume: &volume}},
+		},
+	}
+
+	narrow := m.renderNarrowTerminal()
+	if !strings.Contains(narrow, "Output 2/3") {
+		t.Fatalf("narrow view = %q, want focused output position", narrow)
+	}
+	if !strings.Contains(narrow, "Headphones") {
+		t.Fatalf("narrow view = %q, want focused device", narrow)
+	}
+	if strings.Contains(narrow, "Resize terminal") {
+		t.Fatalf("narrow view = %q, should remain usable", narrow)
+	}
+}
+
+func TestColumnsUseVisualFocusWithoutFocusStatusLabel(t *testing.T) {
+	volume := 0.5
+	m := model{
+		selected: 0,
+		devices: []Device{{
+			Name:   "Focused Output",
+			Output: &OutputState{Volume: &volume},
+		}},
+	}
+
+	columns := m.renderColumns()
+	if strings.Contains(columns, "FOCUS") {
+		t.Fatalf("columns = %q, should omit redundant FOCUS status label", columns)
+	}
+}
+
+func TestActionStatusRendersErrorsButNotSuccessNotices(t *testing.T) {
+	if got := renderActionStatus(nil); got != "" {
+		t.Fatalf("renderActionStatus(nil) = %q, want no success notice", got)
+	}
+
+	got := renderActionStatus(errors.New("audio device unavailable"))
+	if !strings.Contains(got, "Error: audio device unavailable") {
+		t.Fatalf("renderActionStatus(error) = %q, want visible error", got)
+	}
+}
+
+func TestColumnWidthShrinksForNarrowTerminal(t *testing.T) {
+	m := model{width: 50}
+	if got := m.columnWidthFor(3); got != 15 {
+		t.Fatalf("columnWidthFor(3) = %d, want 15", got)
+	}
+}
+
+func TestNarrowTerminalShowsFocusedOutputInsteadOfOverflowingColumns(t *testing.T) {
+	volume := 0.5
+	m := model{
+		width: 40,
+		devices: []Device{
+			{Output: &OutputState{Volume: &volume}},
+			{Output: &OutputState{Volume: &volume}},
+			{Output: &OutputState{Volume: &volume}},
+		},
+	}
+
+	if !m.terminalTooNarrow() {
+		t.Fatal("terminalTooNarrow() = false, want true")
+	}
+	if got := m.renderNarrowTerminal(); !strings.Contains(got, "Output 1/3") {
+		t.Fatalf("renderNarrowTerminal() = %q, want focused output view", got)
+	}
+}
+
+func TestHelpKeyTogglesOverlayAndEscapeClosesIt(t *testing.T) {
+	m := model{}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
+	withHelp := updated.(model)
+	if !withHelp.showHelp {
+		t.Fatal("? did not open help overlay")
+	}
+	if !strings.Contains(withHelp.renderHelp(), "Keyboard shortcuts") {
+		t.Fatalf("help = %q, want keyboard shortcut heading", withHelp.renderHelp())
+	}
+
+	updated, _ = withHelp.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if updated.(model).showHelp {
+		t.Fatal("Escape did not close help overlay")
+	}
+}
+
+func TestActionErrorPersistsUntilNextKeypress(t *testing.T) {
+	m := model{}
+	wantErr := errors.New("audio device unavailable")
+	updated, _ := m.Update(actionMsg{err: wantErr})
+	withError := updated.(model)
+	if withError.loading {
+		t.Fatal("action error left model loading")
+	}
+	if withError.err == nil || withError.err.Error() != wantErr.Error() {
+		t.Fatalf("action error = %v, want %v", withError.err, wantErr)
+	}
+
+	updated, _ = withError.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if updated.(model).err != nil {
+		t.Fatalf("error after next keypress = %v, want cleared", updated.(model).err)
+	}
+}
+
+type fakeBackend struct {
+	setDefaultUID string
+	setVolumeUID  string
+	setVolume     int
+	muteUID       string
+}
+
+func (f *fakeBackend) List(context.Context) ([]Device, error) { return nil, nil }
+
+func (f *fakeBackend) SetDefaultOutput(_ context.Context, uid string) error {
+	f.setDefaultUID = uid
+	return nil
+}
+
+func (f *fakeBackend) SetVolume(_ context.Context, uid string, percent int) error {
+	f.setVolumeUID = uid
+	f.setVolume = percent
+	return nil
+}
+
+func (f *fakeBackend) ToggleMute(_ context.Context, uid string) error {
+	f.muteUID = uid
+	return nil
+}
+
+func TestAdjustFocusedVolumeUsesSelectedOutput(t *testing.T) {
+	fake := &fakeBackend{}
+	defaultVolume := 0.5
+	focusedVolume := 0.2
+	m := model{
+		client:   fake,
+		selected: 1,
+		devices: []Device{
+			{UID: "default-output", IsDefaultOutput: true, Output: &OutputState{Volume: &defaultVolume}},
+			{UID: "focused-output", Name: "Focused Output", Output: &OutputState{Volume: &focusedVolume}},
+		},
+	}
+
+	cmd := m.adjustFocusedVolume(volumeStep)
+	if cmd == nil {
+		t.Fatal("adjustFocusedVolume() returned nil command")
+	}
+	result, ok := cmd().(actionMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("adjustFocusedVolume() result = %#v, want successful action", result)
+	}
+
+	if fake.setVolumeUID != "focused-output" {
+		t.Fatalf("SetVolume() UID = %q, want focused-output", fake.setVolumeUID)
+	}
+	if fake.setVolume != 25 {
+		t.Fatalf("SetVolume() percent = %d, want 25", fake.setVolume)
+	}
+}
+
+func TestToggleFocusedMuteUsesSelectedOutput(t *testing.T) {
+	fake := &fakeBackend{}
+	muted := false
+	m := model{
+		client:   fake,
+		selected: 1,
+		devices: []Device{
+			{UID: "default-output", IsDefaultOutput: true, Output: &OutputState{}},
+			{UID: "focused-output", Name: "Focused Output", Output: &OutputState{Muted: &muted}},
+		},
+	}
+
+	cmd := m.toggleFocusedMute()
+	if cmd == nil {
+		t.Fatal("toggleFocusedMute() returned nil command")
+	}
+	result, ok := cmd().(actionMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("toggleFocusedMute() result = %#v, want successful action", result)
+	}
+
+	if fake.muteUID != "focused-output" {
+		t.Fatalf("ToggleMute() UID = %q, want focused-output", fake.muteUID)
+	}
+}
+
+func TestSwitchFocusedOutputUsesSelectedOutput(t *testing.T) {
+	fake := &fakeBackend{}
+	m := model{
+		client:   fake,
+		selected: 1,
+		devices: []Device{
+			{UID: "default-output", IsDefaultOutput: true, Output: &OutputState{}},
+			{UID: "focused-output", Name: "Focused Output", Output: &OutputState{}},
+		},
+	}
+
+	cmd := m.switchFocusedOutput()
+	if cmd == nil {
+		t.Fatal("switchFocusedOutput() returned nil command")
+	}
+	result, ok := cmd().(actionMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("switchFocusedOutput() result = %#v, want successful action", result)
+	}
+	if fake.setDefaultUID != "focused-output" {
+		t.Fatalf("SetDefaultOutput() UID = %q, want focused-output", fake.setDefaultUID)
+	}
+}
+
+func TestSwitchActionShowsTimedConfirmation(t *testing.T) {
+	fake := &fakeBackend{}
+	m := model{
+		client:   fake,
+		selected: 0,
+		devices:  []Device{{UID: "focused-output", Name: "Focused Output", Output: &OutputState{}}},
+	}
+
+	result := m.switchFocusedOutput()().(actionMsg)
+	if result.notice != "Default output: Focused Output" {
+		t.Fatalf("switch action notice = %q, want confirmation text", result.notice)
+	}
+
+	updated, _ := m.Update(result)
+	withNotice := updated.(model)
+	if withNotice.notice != result.notice || withNotice.level != statusNotice {
+		t.Fatalf("updated notice = %q at level %d, want timed confirmation", withNotice.notice, withNotice.level)
+	}
+
+	expired, _ := withNotice.Update(clearNoticeMsg{notice: result.notice})
+	if expired.(model).notice != "" {
+		t.Fatalf("expired notice = %q, want confirmation cleared", expired.(model).notice)
+	}
+}
+
+func TestPartialGlyphsCoverEveryFillBelowFull(t *testing.T) {
+	if got := len([]rune(barPartialGlyphs)); got != barFillLevels-1 {
+		t.Fatalf("barPartialGlyphs has %d glyphs, want %d for fills 1..%d", got, barFillLevels-1, barFillLevels-1)
+	}
+	for fill := 1; fill < barFillLevels; fill++ {
+		if got := barGlyph(fill, false); got == "█" || got == " " {
+			t.Errorf("barGlyph(%d) = %q, want a partial-height block", fill, got)
+		}
+	}
+	if got := barGlyph(barFillLevels, false); got != "█" {
+		t.Fatalf("barGlyph(%d) = %q, want a full block", barFillLevels, got)
+	}
+}
+
+func TestVerticalBarFillResolvesStepsSmallerThanOneRow(t *testing.T) {
+	silent := verticalBarFill(0, barHeight)
+	if silent[barHeight-1] != 0 {
+		t.Fatalf("verticalBarFill(0, %d) bottom row = %d, want an empty row", barHeight, silent[barHeight-1])
+	}
+	quiet := verticalBarFill(5, barHeight)
+	if quiet[barHeight-1] == 0 || quiet[barHeight-1] >= barFillLevels {
+		t.Fatalf("verticalBarFill(5, %d) bottom row = %d, want a partial row", barHeight, quiet[barHeight-1])
+	}
+	louder := verticalBarFill(10, barHeight)
+	if louder[barHeight-1] != barFillLevels {
+		t.Fatalf("verticalBarFill(10, %d) bottom row = %d, want a full row", barHeight, louder[barHeight-1])
+	}
+}
+
+// A partial-height block covers only part of its cell. Unless the rest of that
+// cell is painted with the track colour, the terminal background shows through
+// and tears a visible gap between the fill and the empty track above it.
+func TestPartialBarRowIsPaintedOverTheTrack(t *testing.T) {
+	volume := 0.55
+	device := Device{Output: &OutputState{Volume: &volume}}
+
+	// 55% of a ten-row bar is five full rows plus a half-filled sixth.
+	partial := (model{}).renderBarCell(device, barHeight-6, false, false, columnWidth)
+	if !strings.ContainsAny(ansi.Strip(partial), barPartialGlyphs) {
+		t.Fatalf("bar row at 55%% = %q, want a partial-height block", ansi.Strip(partial))
+	}
+
+	empty := (model{}).renderBarCell(device, 0, false, false, columnWidth)
+	if got, want := backgroundsIn(partial), backgroundsIn(empty); got != want {
+		t.Fatalf("partial row background = %q, want the empty track background %q", got, want)
+	}
+}
+
+// Every cell of a live bar carries the same track background, so no row can
+// punch a hole through the bar regardless of the level.
+func TestBarRowsNeverLeaveAGapInTheTrack(t *testing.T) {
+	for _, muted := range []bool{false, true} {
+		isMuted := muted
+		empty := backgroundsIn((model{}).renderBarCell(
+			Device{Output: &OutputState{Volume: new(float64), Muted: &isMuted}},
+			0, false, false, columnWidth,
+		))
+		if empty == "" {
+			t.Fatalf("empty track (muted=%t) has no background to match", isMuted)
+		}
+		for percent := 0; percent <= 100; percent++ {
+			volume := float64(percent) / 100
+			device := Device{Output: &OutputState{Volume: &volume, Muted: &isMuted}}
+			for row := 0; row < barHeight; row++ {
+				cell := (model{}).renderBarCell(device, row, false, false, columnWidth)
+				if got := backgroundsIn(cell); got != empty {
+					t.Fatalf("bar row %d at %d%% (muted=%t) background = %q, want the track background %q",
+						row, percent, isMuted, got, empty)
+				}
+			}
+		}
+	}
+}
+
+func TestVolumeKeysStayResponsiveWhileBackendCallIsInFlight(t *testing.T) {
+	fake := &fakeBackend{}
+	volume := 0.5
+	m := model{
+		client:  fake,
+		loading: true,
+		devices: []Device{{UID: "speakers", Name: "Speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	queued := updated.(model)
+	if cmd != nil {
+		t.Fatal("volume key issued a second concurrent backend call")
+	}
+	if len(queued.queued) != 1 || queued.queued[0].percent != 55 || queued.queued[0].uid != "speakers" {
+		t.Fatalf("queued volume = %#v, want a coalesced 55%% request for speakers", queued.queued)
+	}
+	if got := volumePercent(queued.devices[0].Output.Volume); got != 55 {
+		t.Fatalf("previewed volume = %d%%, want the optimistic 55%%", got)
+	}
+
+	updated, cmd = queued.Update(actionMsg{})
+	if cmd == nil {
+		t.Fatal("completed action did not flush the queued volume")
+	}
+	if _, ok := cmd().(actionMsg); !ok {
+		t.Fatalf("queued volume command produced %#v, want an action result", cmd())
+	}
+	if fake.setVolume != 55 || fake.setVolumeUID != "speakers" {
+		t.Fatalf("SetVolume(%q, %d), want speakers at 55", fake.setVolumeUID, fake.setVolume)
+	}
+	if len(updated.(model).queued) != 0 {
+		t.Fatal("queued volume was not cleared after being sent")
+	}
+}
+
+// Moving focus while a call is in flight must not discard the pending change
+// for the output left behind — the optimistic preview already shows its new
+// level, so dropping the write would make the display lie.
+func TestQueuedVolumeIsKeptPerOutput(t *testing.T) {
+	fake := &recordingBackend{}
+	speakers, headphones := 0.5, 0.5
+	m := model{
+		client:  fake,
+		loading: true,
+		devices: []Device{
+			{UID: "speakers", Output: &OutputState{Volume: &speakers}},
+			{UID: "headphones", Output: &OutputState{Volume: &headphones}},
+		},
+	}
+
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	moved, _ := updated.(model).Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	updated, _ = moved.(model).Update(tea.KeyPressMsg{Code: tea.KeyUp})
+
+	pending := updated.(model)
+	if len(pending.queued) != 2 {
+		t.Fatalf("queued = %#v, want a pending change for each output", pending.queued)
+	}
+
+	// Drain the queue the way completed actions do.
+	for range 2 {
+		next, cmd := pending.Update(actionMsg{})
+		pending = next.(model)
+		if cmd == nil {
+			t.Fatal("queued volume was not flushed")
+		}
+		cmd()
+	}
+
+	if got := fake.writes; len(got) != 2 || got[0] != (volumeRequest{"speakers", 55}) || got[1] != (volumeRequest{"headphones", 55}) {
+		t.Fatalf("SetVolume calls = %#v, want both outputs written in order", got)
+	}
+}
+
+type recordingBackend struct {
+	fakeBackend
+	writes []volumeRequest
+}
+
+func (r *recordingBackend) SetVolume(ctx context.Context, uid string, percent int) error {
+	r.writes = append(r.writes, volumeRequest{uid: uid, percent: percent})
+	return r.fakeBackend.SetVolume(ctx, uid, percent)
+}
+
+func TestFocusMovesWhileBackendCallIsInFlight(t *testing.T) {
+	m := model{
+		loading: true,
+		devices: []Device{{UID: "a", Output: &OutputState{}}, {UID: "b", Output: &OutputState{}}},
+	}
+
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if updated.(model).selected != 1 {
+		t.Fatalf("selected = %d, want focus to move while loading", updated.(model).selected)
+	}
+}
+
+func TestDigitKeysSetAbsoluteVolumeLevel(t *testing.T) {
+	fake := &fakeBackend{}
+	volume := 0.5
+	m := model{
+		client:  fake,
+		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	_, cmd := m.Update(tea.KeyPressMsg{Text: "3", Code: '3'})
+	if cmd == nil {
+		t.Fatal("digit key did not set a volume level")
+	}
+	cmd()
+	if fake.setVolume != 30 {
+		t.Fatalf("SetVolume() percent = %d, want 30", fake.setVolume)
+	}
+}
+
+func TestHomeAndEndSetVolumeExtremes(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		code rune
+		want int
+	}{
+		{name: "home", code: tea.KeyHome, want: 100},
+		{name: "end", code: tea.KeyEnd, want: 0},
+	} {
+		fake := &fakeBackend{}
+		volume := 0.5
+		m := model{
+			client:  fake,
+			devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+		}
+		_, cmd := m.Update(tea.KeyPressMsg{Code: testCase.code})
+		if cmd == nil {
+			t.Fatalf("%s did not change the volume", testCase.name)
+		}
+		cmd()
+		if fake.setVolume != testCase.want {
+			t.Errorf("%s SetVolume() = %d, want %d", testCase.name, fake.setVolume, testCase.want)
+		}
+	}
+}
+
+func TestMouseWheelAdjustsFocusedVolume(t *testing.T) {
+	fake := &fakeBackend{}
+	volume := 0.5
+	m := model{
+		client:  fake,
+		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	_, cmd := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if cmd == nil {
+		t.Fatal("wheel up did not adjust the focused volume")
+	}
+	cmd()
+	if fake.setVolume != 55 {
+		t.Fatalf("wheel up SetVolume() = %d, want 55", fake.setVolume)
+	}
+}
+
+func TestMouseClickFocusesTheColumnUnderThePointer(t *testing.T) {
+	volume := 0.5
+	device := func(uid string) Device {
+		return Device{UID: uid, Name: uid, Output: &OutputState{Volume: &volume}}
+	}
+	m := model{
+		width:   80,
+		height:  30,
+		devices: []Device{device("a"), device("b"), device("c")},
+	}
+
+	width := m.columnWidthFor(len(m.devices))
+	block := len(m.devices)*width + 2*(len(m.devices)-1)
+	left := (m.width - block) / 2
+
+	updated, _ := m.Update(tea.MouseClickMsg{X: left + width + 2 + width/2, Y: 8, Button: tea.MouseLeft})
+	if updated.(model).selected != 1 {
+		t.Fatalf("selected = %d, want the clicked column", updated.(model).selected)
+	}
+
+	m.selected = 2
+	updated, _ = m.Update(tea.MouseClickMsg{X: left + width + 1, Y: 8, Button: tea.MouseLeft})
+	if updated.(model).selected != 2 {
+		t.Fatal("a click in the gutter between columns changed the focus")
+	}
+
+	updated, _ = m.Update(tea.MouseClickMsg{X: left + width/2, Y: 0, Button: tea.MouseLeft})
+	if updated.(model).selected != 2 {
+		t.Fatal("a click on the header row changed the focus")
+	}
+}
+
+func TestViewEnablesMouseTracking(t *testing.T) {
+	if got := (model{}).View().MouseMode; got != tea.MouseModeCellMotion {
+		t.Fatalf("view mouse mode = %v, want cell motion tracking", got)
+	}
+}
+
+// truncate is applied to already-rendered lines, so it must count cells rather
+// than runes. A rune slice cuts escape sequences in half and mismeasures wide
+// characters, both of which corrupt the layout.
+func TestTruncateCountsCellsNotRunes(t *testing.T) {
+	styled := titleStyle.Render(" MACMIX ") + mutedStyle.Render("│ default output")
+	if got := lipgloss.Width(truncate(styled, 12)); got != 12 {
+		t.Errorf("truncated styled text width = %d, want 12", got)
+	}
+
+	wide := "スピーカー出力"
+	if lipgloss.Width(wide) <= 7 {
+		t.Fatalf("test needs a name wider than its rune count, got width %d", lipgloss.Width(wide))
+	}
+	for _, width := range []int{1, 2, 5, 6, 9} {
+		if got := lipgloss.Width(truncate(wide, width)); got > width {
+			t.Errorf("truncate(wide, %d) width = %d, want no wider than %d", width, got, width)
+		}
+		if got := lipgloss.Width(truncateDeviceName(wide, width)); got > width {
+			t.Errorf("truncateDeviceName(wide, %d) width = %d, want no wider than %d", width, got, width)
+		}
+	}
+}
+
+// A terminal cell is about twice as tall as it is wide, so spare room goes to
+// the bar's height. Growing the width instead would square the bar off and
+// stop it reading as a vertical slider, and would not add any resolution.
+func TestBarGrowsTallerNotWiderOnARoomyTerminal(t *testing.T) {
+	volume := 0.5
+	devices := []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}}
+
+	short := model{width: 120, height: 24, devices: devices}
+	tall := model{width: 120, height: 44, devices: devices}
+
+	if got := tall.barHeightForLayout(); got <= short.barHeightForLayout() {
+		t.Fatalf("bar height on a tall terminal = %d, want more than %d",
+			got, short.barHeightForLayout())
+	}
+	if got := tall.barHeightForLayout(); got > maxBarHeight {
+		t.Fatalf("bar height = %d, want no taller than the cap %d", got, maxBarHeight)
+	}
+
+	// The bar body must stay barWidth wide however roomy the terminal is.
+	for _, m := range []model{short, tall, {width: 300, height: 80, devices: devices}} {
+		body := ansi.Strip(m.renderBarCell(devices[0], 0, false, false, m.columnWidthFor(1)))
+		if got := strings.Count(body, "░") + strings.Count(body, " ") - strings.Count(body, "  "); got == 0 {
+			t.Fatal("bar cell rendered no body")
+		}
+		open, close := strings.Index(body, "┌"), strings.Index(body, "┐")
+		if open < 0 || close < 0 {
+			t.Fatalf("bar cell = %q, want a framed body", body)
+		}
+		if got := len([]rune(body[open:close])) - 1; got != barWidth {
+			t.Fatalf("bar body = %d cells in a %dx%d terminal, want the fixed %d",
+				got, m.width, m.height, barWidth)
+		}
+	}
+}
+
+// Every binding in the central key map must be visible in the overlay. The
+// help widget ellipsizes a row that does not fit, which hides whole groups.
+func TestHelpOverlayWrapsInsteadOfHidingBindings(t *testing.T) {
+	for _, width := range []int{120, 100, 80, 60, 44} {
+		help := ansi.Strip(model{width: width, height: 40}.renderHelp())
+		if strings.Contains(help, "…") && !strings.Contains(help, "Mouse") {
+			t.Errorf("help at width %d is elided: %q", width, help)
+		}
+		for _, group := range defaultKeyMap.FullHelp() {
+			for _, binding := range group {
+				if !strings.Contains(help, binding.Help().Desc) {
+					t.Errorf("help at width %d omits %q:\n%s", width, binding.Help().Desc, help)
+				}
+			}
+		}
+	}
+}
+
+type watchingBackend struct {
+	fakeBackend
+	changes chan struct{}
+	watched int
+}
+
+func (w *watchingBackend) Watch(context.Context) (<-chan struct{}, error) {
+	w.watched++
+	return w.changes, nil
+}
+
+func TestWatchCmdSubscribesOnlyWhenTheBackendSupportsIt(t *testing.T) {
+	watcher := &watchingBackend{changes: make(chan struct{}, 1)}
+	cmd := model{client: watcher}.watchCmd()
+	if cmd == nil {
+		t.Fatal("a watching backend was not subscribed to")
+	}
+	started, ok := cmd().(watchStartedMsg)
+	if !ok || started.err != nil || started.changes == nil {
+		t.Fatalf("watch result = %#v, want a change channel", started)
+	}
+	if watcher.watched != 1 {
+		t.Fatalf("Watch called %d times, want 1", watcher.watched)
+	}
+
+	// A backend without the optional capability must not be an error.
+	if cmd := (model{client: &fakeBackend{}}).watchCmd(); cmd != nil {
+		t.Fatal("a backend that cannot watch was subscribed to anyway")
+	}
+}
+
+func TestWatchFailureFallsBackToPollingWithoutAnError(t *testing.T) {
+	m := model{}
+	updated, _ := m.Update(watchStartedMsg{err: errors.New("no listeners available")})
+	fallback := updated.(model)
+	if fallback.err != nil {
+		t.Fatalf("err = %v, want an optional capability to fail quietly", fallback.err)
+	}
+	if fallback.watching {
+		t.Fatal("model reports watching after the subscription failed")
+	}
+	if fallback.pollCmd() == nil {
+		t.Fatal("polling did not continue after the subscription failed")
+	}
+}
+
+func TestExternalChangeRefreshesWhenIdle(t *testing.T) {
+	volume := 0.5
+	m := model{
+		client:  &fakeBackend{},
+		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	updated, cmd := m.Update(externalChangeMsg{})
+	if cmd == nil {
+		t.Fatal("external change produced no work")
+	}
+	if !updated.(model).loading {
+		t.Fatal("external change did not reload devices")
+	}
+}
+
+// A change arriving mid-edit must not reload, or the refresh would overwrite
+// the optimistic preview and the queued write behind it.
+func TestBackgroundRefreshDefersToPendingWork(t *testing.T) {
+	volume := 0.5
+	base := model{
+		client:  &fakeBackend{},
+		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	for name, m := range map[string]model{
+		"in flight": {client: base.client, devices: base.devices, loading: true},
+		"busy":      {client: base.client, devices: base.devices, busyUID: "speakers"},
+		"queued": {client: base.client, devices: base.devices,
+			queued: volumeQueue{{uid: "speakers", percent: 60}}},
+	} {
+		if cmd := m.backgroundRefresh(); cmd != nil {
+			t.Errorf("%s: background refresh ran while user work was pending", name)
+		}
+	}
+
+	if cmd := base.backgroundRefresh(); cmd == nil {
+		t.Fatal("idle model did not accept a background refresh")
+	}
+}
+
+func TestPollBacksOffWhileWatching(t *testing.T) {
+	if (model{watching: true}).pollCmd() == nil || (model{}).pollCmd() == nil {
+		t.Fatal("polling stopped entirely")
+	}
+	if watchedPollInterval <= unwatchedPollInterval {
+		t.Fatalf("watched poll interval %v, want slower than the unwatched %v",
+			watchedPollInterval, unwatchedPollInterval)
+	}
+}
+
+func TestPollRearmsItself(t *testing.T) {
+	volume := 0.5
+	m := model{
+		client:  &fakeBackend{},
+		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+	}
+	updated, cmd := m.Update(pollMsg{})
+	if cmd == nil {
+		t.Fatal("poll did not schedule the next tick")
+	}
+	if !updated.(model).loading {
+		t.Fatal("poll did not reload devices while idle")
+	}
+}
+
+// relativeLuminance is enough to compare how bright two bar colours render.
+func relativeLuminance(t *testing.T, style lipgloss.Style) float64 {
+	t.Helper()
+	color := style.GetForeground()
+	if color == nil {
+		t.Fatal("style has no foreground to measure")
+	}
+	r, g, b, _ := color.RGBA()
+	return 0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)
+}
+
+// A muted bar's full rows are a "▒" pattern that blends with the track behind
+// it, so the solid partial block on top must be drawn in the colour that blend
+// resolves to. Drawing it in the undiluted fill colour puts a bright line
+// across the top of the fill.
+func TestMutedPartialRowIsNotBrighterThanTheFillBelowIt(t *testing.T) {
+	full := relativeLuminance(t, barMutedFilledStyle)
+	partial := relativeLuminance(t, barMutedPartialStyle)
+	track := relativeLuminance(t, lipgloss.NewStyle().Foreground(barMutedTrackColor))
+
+	if partial >= full {
+		t.Errorf("muted partial luminance %.0f, want dimmer than the fill %.0f", partial, full)
+	}
+	if (track < full) != (track < partial) {
+		t.Errorf("muted partial luminance %.0f is not between track %.0f and fill %.0f",
+			partial, track, full)
+	}
+
+	// 27% of a 16-row bar lands mid-row, which is what exposed this.
+	volume, muted := 0.27, true
+	device := Device{Output: &OutputState{Volume: &volume, Muted: &muted}}
+	fills := verticalBarFill(volumePercent(&volume), maxBarHeight)
+	partialRow := -1
+	for row, fill := range fills {
+		if fill > 0 && fill < barFillLevels {
+			partialRow = row
+			break
+		}
+	}
+	if partialRow < 0 {
+		t.Fatal("27% of a 16-row bar has no partial row to check")
+	}
+
+	cell := (model{}).renderBarCellAtHeight(device, partialRow, false, false, columnWidth, maxBarHeight)
+	if strings.Contains(cell, foregroundOf(t, barMutedFilledStyle)) {
+		t.Errorf("muted partial row = %q, want the blended colour, not the full fill colour", cell)
+	}
+	if !strings.Contains(cell, foregroundOf(t, barMutedPartialStyle)) {
+		t.Errorf("muted partial row = %q, want the blended partial colour", cell)
+	}
+}
+
+// foregroundOf returns the foreground colour spec a style emits, anchored to
+// the start of an escape sequence. The spec is matched rather than the whole
+// sequence because a bar cell combines the foreground and background into one.
+func foregroundOf(t *testing.T, style lipgloss.Style) string {
+	t.Helper()
+	rendered := style.Render("x")
+	match := regexp.MustCompile(`\x1b\[(?:[0-9;]*;)?(38;(?:2;\d+;\d+;\d+|5;\d+))`).FindStringSubmatch(rendered)
+	if match == nil {
+		t.Fatalf("style rendered no foreground colour: %q", rendered)
+	}
+	return match[1]
+}
