@@ -36,6 +36,7 @@ type Device struct {
 	Output          *OutputState
 }
 
+// ClampPercent clamps a volume percentage to the range 0 through 100.
 func ClampPercent(percent int) int {
 	if percent < 0 {
 		return 0

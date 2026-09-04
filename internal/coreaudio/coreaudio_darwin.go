@@ -785,6 +785,7 @@ import (
 
 type coreAudioBackend struct{}
 
+// NewBackend returns the native Core Audio backend.
 func NewBackend() audio.Backend { return coreAudioBackend{} }
 
 func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {

@@ -13,6 +13,7 @@ var errCoreAudioUnavailable = errors.New("MacMix requires macOS with CGO enabled
 
 type unavailableBackend struct{}
 
+// NewBackend returns a backend that reports Core Audio is unavailable.
 func NewBackend() audio.Backend { return unavailableBackend{} }
 
 func (unavailableBackend) List(context.Context) ([]audio.Device, error) {
