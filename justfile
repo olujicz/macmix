@@ -12,7 +12,7 @@ default:
 
 # Compile the mixer into ./bin/macmix
 build:
-    go build -o {{ build-dir }}/macmix .
+    go build -o {{ build-dir }}/macmix ./cmd/macmix
 
 # Run the test suite
 test *args:
@@ -41,7 +41,7 @@ check: fmt-check vet test
 
 # Build and install macmix into ~/.local/bin
 install:
-    go build -o {{ install-dir }}/macmix .
+    go build -o {{ install-dir }}/macmix ./cmd/macmix
     @echo "installed {{ install-dir }}/macmix"
 
 # Remove the installed binary
@@ -50,7 +50,7 @@ uninstall:
 
 # Start the mixer without installing it
 run *args:
-    go run . {{ args }}
+    go run ./cmd/macmix {{ args }}
 
 # Delete build output
 clean:
