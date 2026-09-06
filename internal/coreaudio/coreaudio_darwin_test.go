@@ -1,12 +1,14 @@
 //go:build darwin && cgo
 
-package main
+package coreaudio
 
 import (
 	"context"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 func TestCoreAudioListReturnsUsableOutputRecords(t *testing.T) {
@@ -53,8 +55,8 @@ func TestCoreAudioMutationsRejectUnknownUIDWithoutChangingAudio(t *testing.T) {
 
 func TestClampPercent(t *testing.T) {
 	for input, want := range map[int]int{-5: 0, 0: 0, 45: 45, 100: 100, 105: 100} {
-		if got := clampPercent(input); got != want {
-			t.Errorf("clampPercent(%d) = %d, want %d", input, got, want)
+		if got := audio.ClampPercent(input); got != want {
+			t.Errorf("audio.ClampPercent(%d) = %d, want %d", input, got, want)
 		}
 	}
 }
@@ -76,7 +78,6 @@ func TestUsableSoftwareControlRequiresAWritableProperty(t *testing.T) {
 		}
 	}
 }
-
 func TestCoreAudioMethodsHonorCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -1,4 +1,4 @@
-package main
+package tui
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"charm.land/lipgloss/v2/compat"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 const (
@@ -314,8 +315,8 @@ const (
 )
 
 type model struct {
-	client       MixerBackend
-	devices      []Device
+	client       audio.Backend
+	devices      []audio.Device
 	selected     int
 	width        int
 	height       int
@@ -368,7 +369,7 @@ func (q volumeQueue) pop() (volumeRequest, volumeQueue, bool) {
 }
 
 type devicesMsg struct {
-	devices []Device
+	devices []audio.Device
 	err     error
 	status  error
 }
@@ -397,11 +398,14 @@ type watchEndedMsg struct{}
 
 type pollMsg struct{}
 
-func newModel(client MixerBackend) model {
+func newModel(client audio.Backend) model {
 	helpView := help.New()
 	helpView.Styles = newHelpStyles()
 	return model{client: client, loading: true, helpView: helpView}
 }
+
+// NewModel creates the mixer TUI backed by an audio.Backend.
+func NewModel(client audio.Backend) tea.Model { return newModel(client) }
 
 func (m *model) clearStatus() {
 	m.err = nil
@@ -415,8 +419,8 @@ func (m *model) setNotice(message string, level statusLevel) {
 	m.level = level
 }
 
-func visibleOutputs(devices []Device) []Device {
-	outputs := make([]Device, 0, len(devices))
+func visibleOutputs(devices []audio.Device) []audio.Device {
+	outputs := make([]audio.Device, 0, len(devices))
 	for _, device := range devices {
 		if device.IsAlive && device.Output != nil {
 			outputs = append(outputs, device)
@@ -548,7 +552,7 @@ func (m model) Init() tea.Cmd {
 // supports them. Watching is optional, so a backend without it is not an
 // error — the poll covers that case.
 func (m model) watchCmd() tea.Cmd {
-	watcher, ok := m.client.(MixerWatcher)
+	watcher, ok := m.client.(audio.Watcher)
 	if !ok {
 		return nil
 	}
@@ -621,7 +625,7 @@ func (m model) actionCmdWithVolume(
 	}
 }
 
-func (m *model) setDevices(devices []Device) {
+func (m *model) setDevices(devices []audio.Device) {
 	selectedUID := ""
 	if m.selected >= 0 && m.selected < len(m.devices) {
 		selectedUID = m.devices[m.selected].UID
@@ -649,18 +653,18 @@ func (m *model) setDevices(devices []Device) {
 	m.selected = min(m.selected, len(m.devices)-1)
 }
 
-func (m model) defaultOutput() (Device, bool) {
+func (m model) defaultOutput() (audio.Device, bool) {
 	for _, device := range m.devices {
 		if device.IsDefaultOutput {
 			return device, true
 		}
 	}
-	return Device{}, false
+	return audio.Device{}, false
 }
 
-func (m model) focusedOutput() (Device, bool) {
+func (m model) focusedOutput() (audio.Device, bool) {
 	if m.selected < 0 || m.selected >= len(m.devices) {
-		return Device{}, false
+		return audio.Device{}, false
 	}
 	return m.devices[m.selected], true
 }
@@ -884,7 +888,7 @@ func (m *model) adjustFocusedVolume(delta int) tea.Cmd {
 
 func (m *model) setFocusedVolume(target int) tea.Cmd {
 	return m.applyFocusedVolume(func(int) int {
-		return clampPercent(target)
+		return audio.ClampPercent(target)
 	})
 }
 
@@ -938,7 +942,7 @@ func (m *model) previewFocusedVolume(percent int) {
 	m.devices[m.selected] = device
 }
 
-func (m *model) rememberVolumeBaseline(device Device) {
+func (m *model) rememberVolumeBaseline(device audio.Device) {
 	if device.Output == nil || device.Output.Volume == nil {
 		return
 	}
@@ -1465,7 +1469,7 @@ func (m model) renderNarrowTerminal() string {
 	position := fmt.Sprintf("Output %d/%d · ←/→ select", m.selected+1, len(m.devices))
 	return strings.Join([]string{
 		mutedStyle.Render(truncate(position, m.width)),
-		m.renderDeviceColumnsAtHeight([]Device{device}, 0, columnWidth, barRows),
+		m.renderDeviceColumnsAtHeight([]audio.Device{device}, 0, columnWidth, barRows),
 	}, "\n")
 }
 
@@ -1715,11 +1719,11 @@ func renderStatusTokensAtOffset(tokens []statusToken, width, offset int) string 
 	return centerWithOffset(strings.Join(parts, " "), width, offset)
 }
 
-func renderStatusRows(device Device, width int) (role, state string) {
+func renderStatusRows(device audio.Device, width int) (role, state string) {
 	return renderStatusRowsAtOffset(device, width, 0)
 }
 
-func renderStatusRowsAtOffset(device Device, width, offset int) (role, state string) {
+func renderStatusRowsAtOffset(device audio.Device, width, offset int) (role, state string) {
 	roleTokens := make([]statusToken, 0, 2)
 	if device.IsDefaultOutput {
 		roleTokens = append(roleTokens, statusToken{label: "DEFAULT", style: defaultStyle})
@@ -1738,11 +1742,11 @@ func renderStatusRowsAtOffset(device Device, width, offset int) (role, state str
 	return renderStatusTokensAtOffset(roleTokens, width, offset), renderStatusTokensAtOffset(stateTokens, width, offset)
 }
 
-func hasSoftwareVolume(device Device) bool {
+func hasSoftwareVolume(device audio.Device) bool {
 	return device.Output != nil && device.Output.Volume != nil
 }
 
-func deviceDisplayName(device Device) string {
+func deviceDisplayName(device audio.Device) string {
 	if !hasSoftwareVolume(device) {
 		return "⊘ " + device.Name
 	}
@@ -1789,11 +1793,11 @@ func (m model) renderColumns() string {
 	return m.renderDeviceColumnsAtHeight(m.devices, m.selected, m.columnWidthFor(len(m.devices)), m.barHeightForLayout())
 }
 
-func (m model) renderDeviceColumns(devices []Device, selected, width int) string {
+func (m model) renderDeviceColumns(devices []audio.Device, selected, width int) string {
 	return m.renderDeviceColumnsAtHeight(devices, selected, width, barHeight)
 }
 
-func (m model) renderDeviceColumnsAtHeight(devices []Device, selected, width, barRows int) string {
+func (m model) renderDeviceColumnsAtHeight(devices []audio.Device, selected, width, barRows int) string {
 	if barRows < 1 {
 		barRows = 1
 	}
@@ -1905,11 +1909,11 @@ func (m model) columnAtPoint(x, y int) (int, bool) {
 	return index, true
 }
 
-func (m model) renderBarCell(device Device, row int, focused, busy bool, width int) string {
+func (m model) renderBarCell(device audio.Device, row int, focused, busy bool, width int) string {
 	return m.renderBarCellAtHeight(device, row, focused, busy, width, barHeight)
 }
 
-func (m model) renderBarCellAtHeight(device Device, row int, focused, busy bool, width, height int) string {
+func (m model) renderBarCellAtHeight(device audio.Device, row int, focused, busy bool, width, height int) string {
 	percent := -1
 	if device.Output != nil {
 		percent = volumePercent(device.Output.Volume)

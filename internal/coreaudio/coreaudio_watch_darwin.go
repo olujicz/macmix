@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package main
+package coreaudio
 
 // This file carries the //export callback, so cgo compiles its preamble as a
 // second translation unit. It must therefore declare the watch entry points
@@ -18,7 +18,11 @@ import "C"
 import (
 	"context"
 	"sync"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
+
+var _ audio.Watcher = coreAudioBackend{}
 
 type coreAudioSubscriber struct {
 	changes chan struct{}

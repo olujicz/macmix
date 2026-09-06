@@ -1,0 +1,60 @@
+name: Bug report
+description: Report a reproducible problem with MacMix
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      description: Which macOS version are you using?
+      placeholder: macOS 15.6
+    validations:
+      required: true
+
+  - type: input
+    id: macmix-version
+    attributes:
+      label: MacMix version or commit
+      description: Provide the release version or Git commit being tested.
+      placeholder: v0.1.0 or 35db290
+    validations:
+      required: true
+
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      description: Which terminal application and version are you using?
+      placeholder: Terminal.app 2.14
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: List the smallest sequence of steps that reproduces the problem.
+      placeholder: |
+        1. Start MacMix with ...
+        2. Focus ...
+        3. Press ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include relevant errors or screenshots.
+    validations:
+      required: true

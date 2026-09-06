@@ -1,4 +1,4 @@
-module macmix
+module github.com/olujicz/macmix
 
 go 1.26.0
 

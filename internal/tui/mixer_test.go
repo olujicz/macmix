@@ -1,4 +1,4 @@
-package main
+package tui
 
 import (
 	"context"
@@ -13,13 +13,14 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/compat"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 func TestVisibleOutputsKeepsLiveOutputDevicesOnly(t *testing.T) {
-	devices := []Device{
-		{UID: "speakers", Name: "Mac mini Speakers", IsAlive: true, Output: &OutputState{}},
+	devices := []audio.Device{
+		{UID: "speakers", Name: "Mac mini Speakers", IsAlive: true, Output: &audio.OutputState{}},
 		{UID: "mic", Name: "Microphone", IsAlive: true, Output: nil},
-		{UID: "gone", Name: "Disconnected DAC", IsAlive: false, Output: &OutputState{}},
+		{UID: "gone", Name: "Disconnected DAC", IsAlive: false, Output: &audio.OutputState{}},
 	}
 
 	outputs := visibleOutputs(devices)
@@ -64,9 +65,9 @@ func TestVerticalBarFillsFromBottom(t *testing.T) {
 
 func TestFocusedBarCellUsesAccentFrameWithoutRailOrReverseVideo(t *testing.T) {
 	volume := 0.5
-	device := Device{
+	device := audio.Device{
 		Name:   "External Headphones",
-		Output: &OutputState{Volume: &volume},
+		Output: &audio.OutputState{Volume: &volume},
 	}
 
 	focused := (model{}).renderBarCell(device, 4, true, false, columnWidth)
@@ -88,7 +89,7 @@ func TestFocusedBarCellUsesAccentFrameWithoutRailOrReverseVideo(t *testing.T) {
 
 func TestBarCellHasFrameCaps(t *testing.T) {
 	volume := 0.5
-	device := Device{Output: &OutputState{Volume: &volume}}
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume}}
 
 	top := (model{}).renderBarCell(device, 0, false, false, columnWidth)
 	bottom := (model{}).renderBarCell(device, barHeight-1, false, false, columnWidth)
@@ -105,10 +106,10 @@ func TestHeaderShowsDefaultOutputInCompactStatusLine(t *testing.T) {
 	muted := false
 	m := model{
 		width: 80,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:            "External Headphones",
 			IsDefaultOutput: true,
-			Output:          &OutputState{Volume: &volume, Muted: &muted},
+			Output:          &audio.OutputState{Volume: &volume, Muted: &muted},
 		}},
 	}
 
@@ -124,9 +125,9 @@ func TestHeaderShowsLiveOutputCount(t *testing.T) {
 	volume := 0.28
 	m := model{
 		width: 100,
-		devices: []Device{
-			{Name: "External Headphones", IsDefaultOutput: true, Output: &OutputState{Volume: &volume}},
-			{Name: "Display Audio", Output: &OutputState{Volume: &volume}},
+		devices: []audio.Device{
+			{Name: "External Headphones", IsDefaultOutput: true, Output: &audio.OutputState{Volume: &volume}},
+			{Name: "Display Audio", Output: &audio.OutputState{Volume: &volume}},
 		},
 	}
 
@@ -143,9 +144,9 @@ func TestViewShowsFocusedOutputSummary(t *testing.T) {
 		width:    100,
 		height:   30,
 		selected: 1,
-		devices: []Device{
-			{Name: "Speakers", Output: &OutputState{Volume: &volume}},
-			{Name: "Studio Headphones", Output: &OutputState{Volume: &volume, Muted: &muted}},
+		devices: []audio.Device{
+			{Name: "Speakers", Output: &audio.OutputState{Volume: &volume}},
+			{Name: "Studio Headphones", Output: &audio.OutputState{Volume: &volume, Muted: &muted}},
 		},
 	}
 
@@ -162,10 +163,10 @@ func TestHeaderFitsNarrowTerminalWidth(t *testing.T) {
 	muted := false
 	m := model{
 		width: 40,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:            "External Headphones",
 			IsDefaultOutput: true,
-			Output:          &OutputState{Volume: &volume, Muted: &muted},
+			Output:          &audio.OutputState{Volume: &volume, Muted: &muted},
 		}},
 	}
 
@@ -206,11 +207,11 @@ func TestResponsiveFooterKeepsEveryActionVisible(t *testing.T) {
 }
 
 func TestFixedLevelOutputUsesDisabledBarAndStatus(t *testing.T) {
-	device := Device{
+	device := audio.Device{
 		Name:   "HDMI Display",
-		Output: &OutputState{Channels: 2},
+		Output: &audio.OutputState{Channels: 2},
 	}
-	m := model{devices: []Device{device}}
+	m := model{devices: []audio.Device{device}}
 
 	cell := m.renderBarCell(device, 4, false, false, columnWidth)
 	if !strings.Contains(cell, "·") {
@@ -229,10 +230,10 @@ func TestBusyOutputUsesVisualIndicatorWithoutStatusText(t *testing.T) {
 	m := model{
 		selected: 0,
 		busyUID:  "speakers",
-		devices: []Device{{
+		devices: []audio.Device{{
 			UID:    "speakers",
 			Name:   "Speakers",
-			Output: &OutputState{Volume: &volume},
+			Output: &audio.OutputState{Volume: &volume},
 		}},
 	}
 
@@ -245,8 +246,8 @@ func TestBusyOutputUsesVisualIndicatorWithoutStatusText(t *testing.T) {
 func TestMutedBarUsesDistinctPatternedFill(t *testing.T) {
 	volume := 0.5
 	muted := true
-	device := Device{
-		Output: &OutputState{Volume: &volume, Muted: &muted},
+	device := audio.Device{
+		Output: &audio.OutputState{Volume: &volume, Muted: &muted},
 	}
 
 	cell := (model{}).renderBarCell(device, barHeight-2, false, false, columnWidth)
@@ -260,7 +261,7 @@ func TestMutedBarUsesDistinctPatternedFill(t *testing.T) {
 
 func TestFocusedVolumeBarShowsScaleMarkers(t *testing.T) {
 	volume := 0.5
-	device := Device{Output: &OutputState{Volume: &volume}}
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume}}
 
 	top := ansi.Strip((model{}).renderBarCell(device, 0, true, false, columnWidth))
 	middle := ansi.Strip((model{}).renderBarCell(device, (barHeight-1)/2, true, false, columnWidth))
@@ -283,12 +284,12 @@ func TestScaleMarkerUsesVisualMiddleRowForEvenBars(t *testing.T) {
 
 func TestColumnMetadataAlignsWithSliderBody(t *testing.T) {
 	volume := 0.25
-	device := Device{
+	device := audio.Device{
 		IsDefaultOutput: true,
 		Name:            "Focused Output",
-		Output:          &OutputState{Volume: &volume},
+		Output:          &audio.OutputState{Volume: &volume},
 	}
-	columns := ansi.Strip((model{selected: 0}).renderDeviceColumns([]Device{device}, 0, columnWidth))
+	columns := ansi.Strip((model{selected: 0}).renderDeviceColumns([]audio.Device{device}, 0, columnWidth))
 	lines := strings.Split(columns, "\n")
 
 	volumeLine := lines[1+barHeight]
@@ -310,8 +311,8 @@ func TestLongDeviceNamesKeepTheirDistinguishingSuffix(t *testing.T) {
 }
 
 func TestFixedOutputTitleShowsUnavailableVolumeIndicator(t *testing.T) {
-	device := Device{Name: "HDMI Display", Output: &OutputState{Channels: 2}}
-	columns := ansi.Strip((model{}).renderDeviceColumns([]Device{device}, 0, columnWidth))
+	device := audio.Device{Name: "HDMI Display", Output: &audio.OutputState{Channels: 2}}
+	columns := ansi.Strip((model{}).renderDeviceColumns([]audio.Device{device}, 0, columnWidth))
 	if !strings.Contains(columns, "⊘") {
 		t.Fatalf("fixed output columns = %q, want unavailable-volume indicator", columns)
 	}
@@ -322,7 +323,7 @@ func TestFixedOutputTitleShowsUnavailableVolumeIndicator(t *testing.T) {
 // rather than banning backgrounds outright.
 func TestFocusedColumnUsesForegroundFocusWithoutBackgroundTint(t *testing.T) {
 	volume := 0.5
-	device := Device{Output: &OutputState{Volume: &volume}}
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume}}
 
 	focused := backgroundsIn((model{}).renderBarCell(device, 4, true, false, columnWidth))
 	normal := backgroundsIn((model{}).renderBarCell(device, 4, false, false, columnWidth))
@@ -347,9 +348,9 @@ var backgroundColor = regexp.MustCompile(`(?:\x1b\[|;)(48;(?:2;\d+;\d+;\d+|5;\d+
 func TestStatusRowsSeparateRoleAndMute(t *testing.T) {
 	volume := 0.5
 	muted := true
-	device := Device{
+	device := audio.Device{
 		IsDefaultOutput: true,
-		Output:          &OutputState{Volume: &volume, Muted: &muted},
+		Output:          &audio.OutputState{Volume: &volume, Muted: &muted},
 	}
 
 	role, state := renderStatusRows(device, columnWidth)
@@ -454,11 +455,11 @@ func TestViewFitsConfiguredTerminalBounds(t *testing.T) {
 
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			devices := make([]Device, test.count)
+			devices := make([]audio.Device, test.count)
 			for index := range devices {
-				devices[index] = Device{
+				devices[index] = audio.Device{
 					Name:   fmt.Sprintf("Output %d", index+1),
-					Output: &OutputState{Volume: &volume},
+					Output: &audio.OutputState{Volume: &volume},
 				}
 			}
 			m := model{width: test.width, height: test.height, devices: devices}
@@ -499,10 +500,10 @@ func TestViewCentersMixerColumnsHorizontally(t *testing.T) {
 	volume := 0.5
 	m := model{
 		width: 100,
-		devices: []Device{
-			{Name: "Speakers", Output: &OutputState{Volume: &volume}},
-			{Name: "Headphones", Output: &OutputState{Volume: &volume}},
-			{Name: "HDMI", Output: &OutputState{Volume: &volume}},
+		devices: []audio.Device{
+			{Name: "Speakers", Output: &audio.OutputState{Volume: &volume}},
+			{Name: "Headphones", Output: &audio.OutputState{Volume: &volume}},
+			{Name: "HDMI", Output: &audio.OutputState{Volume: &volume}},
 		},
 	}
 
@@ -537,10 +538,10 @@ func TestViewCentersHeaderAndFooterHorizontally(t *testing.T) {
 	muted := false
 	m := model{
 		width: 100,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:            "External Headphones",
 			IsDefaultOutput: true,
-			Output:          &OutputState{Volume: &volume, Muted: &muted},
+			Output:          &audio.OutputState{Volume: &volume, Muted: &muted},
 		}},
 	}
 
@@ -595,9 +596,9 @@ func TestFocusedColumnUsesFrameWithoutStructuralMarker(t *testing.T) {
 	volume := 0.5
 	m := model{
 		selected: 0,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:   "Speakers",
-			Output: &OutputState{Volume: &volume},
+			Output: &audio.OutputState{Volume: &volume},
 		}},
 	}
 
@@ -611,7 +612,7 @@ func TestCompactFocusedOutputOmitsStructuralMarker(t *testing.T) {
 	volume := 0.5
 	m := model{
 		selected: 0,
-		devices:  []Device{{Name: "Headphones", Output: &OutputState{Volume: &volume}}},
+		devices:  []audio.Device{{Name: "Headphones", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	if summary := m.renderCompactTerminal(); strings.Contains(summary, ">") {
@@ -621,7 +622,7 @@ func TestCompactFocusedOutputOmitsStructuralMarker(t *testing.T) {
 
 func TestUnknownMuteStateIsExplicit(t *testing.T) {
 	volume := 0.5
-	device := Device{Output: &OutputState{Volume: &volume}}
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume}}
 	_, state := renderStatusRows(device, columnWidth)
 
 	if !strings.Contains(state, "MUTE N/A") {
@@ -632,9 +633,9 @@ func TestUnknownMuteStateIsExplicit(t *testing.T) {
 func TestUnavailableVolumeUsesNeutralNotice(t *testing.T) {
 	m := model{
 		selected: 0,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:   "HDMI Display",
-			Output: &OutputState{Channels: 2},
+			Output: &audio.OutputState{Channels: 2},
 		}},
 	}
 
@@ -655,9 +656,9 @@ func TestUnavailableVolumeUsesNeutralNotice(t *testing.T) {
 func TestUnavailableMuteUsesNeutralNotice(t *testing.T) {
 	m := model{
 		selected: 0,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:   "HDMI Display",
-			Output: &OutputState{Channels: 2},
+			Output: &audio.OutputState{Channels: 2},
 		}},
 	}
 
@@ -697,10 +698,10 @@ func TestNarrowTerminalShowsFocusedOutputInsteadOfOnlyResizeWarning(t *testing.T
 	m := model{
 		width:    40,
 		selected: 1,
-		devices: []Device{
-			{Name: "Speakers", Output: &OutputState{Volume: &volume}},
-			{Name: "Headphones", Output: &OutputState{Volume: &volume}},
-			{Name: "HDMI", Output: &OutputState{Volume: &volume}},
+		devices: []audio.Device{
+			{Name: "Speakers", Output: &audio.OutputState{Volume: &volume}},
+			{Name: "Headphones", Output: &audio.OutputState{Volume: &volume}},
+			{Name: "HDMI", Output: &audio.OutputState{Volume: &volume}},
 		},
 	}
 
@@ -720,9 +721,9 @@ func TestColumnsUseVisualFocusWithoutFocusStatusLabel(t *testing.T) {
 	volume := 0.5
 	m := model{
 		selected: 0,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:   "Focused Output",
-			Output: &OutputState{Volume: &volume},
+			Output: &audio.OutputState{Volume: &volume},
 		}},
 	}
 
@@ -760,7 +761,7 @@ func TestLoadingStatusUsesOperationTextWithoutSpinner(t *testing.T) {
 	m := newModel(&fakeBackend{})
 	m.width = 100
 	m.height = 30
-	m.devices = []Device{{Name: "Speakers", Output: &OutputState{Volume: &volume}}}
+	m.devices = []audio.Device{{Name: "Speakers", Output: &audio.OutputState{Volume: &volume}}}
 
 	status := ansi.Strip(m.renderStatusLine())
 	if strings.Contains(status, "⠋") {
@@ -779,9 +780,9 @@ func TestLoadingStatusUsesOperationTextWithoutSpinner(t *testing.T) {
 func TestUnavailableFocusedControlsAreOmittedFromFooterAndHelp(t *testing.T) {
 	m := model{
 		width: 100,
-		devices: []Device{{
+		devices: []audio.Device{{
 			Name:   "HDMI Display",
-			Output: &OutputState{Channels: 2},
+			Output: &audio.OutputState{Channels: 2},
 		}},
 	}
 
@@ -816,9 +817,9 @@ func TestMuteHelpUsesFocusedMuteState(t *testing.T) {
 	} {
 		m := model{
 			width: 100,
-			devices: []Device{{
+			devices: []audio.Device{{
 				Name:   "Speakers",
-				Output: &OutputState{Volume: &volume, Muted: &test.muted},
+				Output: &audio.OutputState{Volume: &volume, Muted: &test.muted},
 			}},
 		}
 		footer := ansi.Strip(m.renderFooter())
@@ -852,10 +853,10 @@ func TestNarrowTerminalShowsFocusedOutputInsteadOfOverflowingColumns(t *testing.
 	volume := 0.5
 	m := model{
 		width: 40,
-		devices: []Device{
-			{Output: &OutputState{Volume: &volume}},
-			{Output: &OutputState{Volume: &volume}},
-			{Output: &OutputState{Volume: &volume}},
+		devices: []audio.Device{
+			{Output: &audio.OutputState{Volume: &volume}},
+			{Output: &audio.OutputState{Volume: &volume}},
+			{Output: &audio.OutputState{Volume: &volume}},
 		},
 	}
 
@@ -908,7 +909,7 @@ func TestFailedVolumeActionRestoresTheOptimisticPreview(t *testing.T) {
 	volume := 0.50
 	m := model{
 		client:  fake,
-		devices: []Device{{UID: "speakers", Name: "Speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Name: "Speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	cmd := m.adjustFocusedVolume(volumeStep)
@@ -939,7 +940,7 @@ func TestFailedVolumeActionKeepsLaterQueuedEdits(t *testing.T) {
 	volume := 0.50
 	m := model{
 		client:  fake,
-		devices: []Device{{UID: "speakers", Name: "Speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Name: "Speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	first := m.adjustFocusedVolume(volumeStep)
@@ -972,13 +973,13 @@ func TestRefreshReappliesQueuedVolumeBeforeFlushingIt(t *testing.T) {
 	m := model{
 		client:          fake,
 		loading:         true,
-		devices:         []Device{{UID: "speakers", IsAlive: true, Output: &OutputState{Volume: &volume}}},
+		devices:         []audio.Device{{UID: "speakers", IsAlive: true, Output: &audio.OutputState{Volume: &volume}}},
 		queued:          volumeQueue{{uid: "speakers", percent: 60}},
 		volumeBaselines: map[string]float64{"speakers": volume},
 	}
 
-	updated, cmd := m.Update(devicesMsg{devices: []Device{{
-		UID: "speakers", IsAlive: true, Output: &OutputState{Volume: &volume},
+	updated, cmd := m.Update(devicesMsg{devices: []audio.Device{{
+		UID: "speakers", IsAlive: true, Output: &audio.OutputState{Volume: &volume},
 	}}})
 	refreshed := updated.(model)
 	if got := volumePercent(refreshed.devices[0].Output.Volume); got != 60 {
@@ -999,7 +1000,7 @@ type fakeBackend struct {
 	muteUID       string
 }
 
-func (f *fakeBackend) List(context.Context) ([]Device, error) { return nil, nil }
+func (f *fakeBackend) List(context.Context) ([]audio.Device, error) { return nil, nil }
 
 func (f *fakeBackend) SetDefaultOutput(_ context.Context, uid string) error {
 	f.setDefaultUID = uid
@@ -1035,9 +1036,9 @@ func TestAdjustFocusedVolumeUsesSelectedOutput(t *testing.T) {
 	m := model{
 		client:   fake,
 		selected: 1,
-		devices: []Device{
-			{UID: "default-output", IsDefaultOutput: true, Output: &OutputState{Volume: &defaultVolume}},
-			{UID: "focused-output", Name: "Focused Output", Output: &OutputState{Volume: &focusedVolume}},
+		devices: []audio.Device{
+			{UID: "default-output", IsDefaultOutput: true, Output: &audio.OutputState{Volume: &defaultVolume}},
+			{UID: "focused-output", Name: "Focused Output", Output: &audio.OutputState{Volume: &focusedVolume}},
 		},
 	}
 
@@ -1064,9 +1065,9 @@ func TestToggleFocusedMuteUsesSelectedOutput(t *testing.T) {
 	m := model{
 		client:   fake,
 		selected: 1,
-		devices: []Device{
-			{UID: "default-output", IsDefaultOutput: true, Output: &OutputState{}},
-			{UID: "focused-output", Name: "Focused Output", Output: &OutputState{Muted: &muted}},
+		devices: []audio.Device{
+			{UID: "default-output", IsDefaultOutput: true, Output: &audio.OutputState{}},
+			{UID: "focused-output", Name: "Focused Output", Output: &audio.OutputState{Muted: &muted}},
 		},
 	}
 
@@ -1089,9 +1090,9 @@ func TestSwitchFocusedOutputUsesSelectedOutput(t *testing.T) {
 	m := model{
 		client:   fake,
 		selected: 1,
-		devices: []Device{
-			{UID: "default-output", IsDefaultOutput: true, Output: &OutputState{}},
-			{UID: "focused-output", Name: "Focused Output", Output: &OutputState{}},
+		devices: []audio.Device{
+			{UID: "default-output", IsDefaultOutput: true, Output: &audio.OutputState{}},
+			{UID: "focused-output", Name: "Focused Output", Output: &audio.OutputState{}},
 		},
 	}
 
@@ -1113,7 +1114,7 @@ func TestSwitchActionShowsTimedConfirmation(t *testing.T) {
 	m := model{
 		client:   fake,
 		selected: 0,
-		devices:  []Device{{UID: "focused-output", Name: "Focused Output", Output: &OutputState{}}},
+		devices:  []audio.Device{{UID: "focused-output", Name: "Focused Output", Output: &audio.OutputState{}}},
 	}
 
 	result := m.switchFocusedOutput()().(actionMsg)
@@ -1167,7 +1168,7 @@ func TestVerticalBarFillResolvesStepsSmallerThanOneRow(t *testing.T) {
 // and tears a visible gap between the fill and the empty track above it.
 func TestPartialBarRowIsPaintedOverTheTrack(t *testing.T) {
 	volume := 0.55
-	device := Device{Output: &OutputState{Volume: &volume}}
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume}}
 
 	// 55% of a ten-row bar is five full rows plus a half-filled sixth.
 	partial := (model{}).renderBarCell(device, barHeight-6, false, false, columnWidth)
@@ -1187,7 +1188,7 @@ func TestBarRowsNeverLeaveAGapInTheTrack(t *testing.T) {
 	for _, muted := range []bool{false, true} {
 		isMuted := muted
 		empty := backgroundsIn((model{}).renderBarCell(
-			Device{Output: &OutputState{Volume: new(float64), Muted: &isMuted}},
+			audio.Device{Output: &audio.OutputState{Volume: new(float64), Muted: &isMuted}},
 			0, false, false, columnWidth,
 		))
 		if empty == "" {
@@ -1195,7 +1196,7 @@ func TestBarRowsNeverLeaveAGapInTheTrack(t *testing.T) {
 		}
 		for percent := 0; percent <= 100; percent++ {
 			volume := float64(percent) / 100
-			device := Device{Output: &OutputState{Volume: &volume, Muted: &isMuted}}
+			device := audio.Device{Output: &audio.OutputState{Volume: &volume, Muted: &isMuted}}
 			for row := 0; row < barHeight; row++ {
 				cell := (model{}).renderBarCell(device, row, false, false, columnWidth)
 				if got := backgroundsIn(cell); got != empty {
@@ -1213,7 +1214,7 @@ func TestVolumeKeysStayResponsiveWhileBackendCallIsInFlight(t *testing.T) {
 	m := model{
 		client:  fake,
 		loading: true,
-		devices: []Device{{UID: "speakers", Name: "Speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Name: "Speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
@@ -1252,9 +1253,9 @@ func TestQueuedVolumeIsKeptPerOutput(t *testing.T) {
 	m := model{
 		client:  fake,
 		loading: true,
-		devices: []Device{
-			{UID: "speakers", Output: &OutputState{Volume: &speakers}},
-			{UID: "headphones", Output: &OutputState{Volume: &headphones}},
+		devices: []audio.Device{
+			{UID: "speakers", Output: &audio.OutputState{Volume: &speakers}},
+			{UID: "headphones", Output: &audio.OutputState{Volume: &headphones}},
 		},
 	}
 
@@ -1295,7 +1296,7 @@ func (r *recordingBackend) SetVolume(ctx context.Context, uid string, percent in
 func TestFocusMovesWhileBackendCallIsInFlight(t *testing.T) {
 	m := model{
 		loading: true,
-		devices: []Device{{UID: "a", Output: &OutputState{}}, {UID: "b", Output: &OutputState{}}},
+		devices: []audio.Device{{UID: "a", Output: &audio.OutputState{}}, {UID: "b", Output: &audio.OutputState{}}},
 	}
 
 	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
@@ -1309,7 +1310,7 @@ func TestDigitKeysSetAbsoluteVolumeLevel(t *testing.T) {
 	volume := 0.5
 	m := model{
 		client:  fake,
-		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	_, cmd := m.Update(tea.KeyPressMsg{Text: "3", Code: '3'})
@@ -1335,7 +1336,7 @@ func TestHomeAndEndSetVolumeExtremes(t *testing.T) {
 		volume := 0.5
 		m := model{
 			client:  fake,
-			devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+			devices: []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}},
 		}
 		_, cmd := m.Update(tea.KeyPressMsg{Code: testCase.code})
 		if cmd == nil {
@@ -1353,7 +1354,7 @@ func TestMouseWheelAdjustsFocusedVolume(t *testing.T) {
 	volume := 0.5
 	m := model{
 		client:  fake,
-		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	_, cmd := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
@@ -1368,13 +1369,13 @@ func TestMouseWheelAdjustsFocusedVolume(t *testing.T) {
 
 func TestMouseClickFocusesTheColumnUnderThePointer(t *testing.T) {
 	volume := 0.5
-	device := func(uid string) Device {
-		return Device{UID: uid, Name: uid, Output: &OutputState{Volume: &volume}}
+	device := func(uid string) audio.Device {
+		return audio.Device{UID: uid, Name: uid, Output: &audio.OutputState{Volume: &volume}}
 	}
 	m := model{
 		width:   80,
 		height:  30,
-		devices: []Device{device("a"), device("b"), device("c")},
+		devices: []audio.Device{device("a"), device("b"), device("c")},
 	}
 
 	width := m.columnWidthFor(len(m.devices))
@@ -1432,7 +1433,7 @@ func TestTruncateCountsCellsNotRunes(t *testing.T) {
 // stop it reading as a vertical slider, and would not add any resolution.
 func TestBarGrowsTallerNotWiderOnARoomyTerminal(t *testing.T) {
 	volume := 0.5
-	devices := []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}}
+	devices := []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}}
 
 	short := model{width: 120, height: 24, devices: devices}
 	tall := model{width: 120, height: 44, devices: devices}
@@ -1548,7 +1549,7 @@ func TestExternalChangeRefreshesWhenIdle(t *testing.T) {
 	volume := 0.5
 	m := model{
 		client:  &fakeBackend{},
-		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	updated, cmd := m.Update(externalChangeMsg{})
@@ -1566,7 +1567,7 @@ func TestBackgroundRefreshDefersToPendingWork(t *testing.T) {
 	volume := 0.5
 	base := model{
 		client:  &fakeBackend{},
-		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 
 	for name, m := range map[string]model{
@@ -1599,7 +1600,7 @@ func TestPollRearmsItself(t *testing.T) {
 	volume := 0.5
 	m := model{
 		client:  &fakeBackend{},
-		devices: []Device{{UID: "speakers", Output: &OutputState{Volume: &volume}}},
+		devices: []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}},
 	}
 	updated, cmd := m.Update(pollMsg{})
 	if cmd == nil {
@@ -1640,7 +1641,7 @@ func TestMutedPartialRowIsNotBrighterThanTheFillBelowIt(t *testing.T) {
 
 	// 27% of a 16-row bar lands mid-row, which is what exposed this.
 	volume, muted := 0.27, true
-	device := Device{Output: &OutputState{Volume: &volume, Muted: &muted}}
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume, Muted: &muted}}
 	fills := verticalBarFill(volumePercent(&volume), maxBarHeight)
 	partialRow := -1
 	for row, fill := range fills {

@@ -1,6 +1,6 @@
 //go:build !darwin || !cgo
 
-package main
+package coreaudio
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestUnavailableBackendExplainsWhyCoreAudioIsUnavailable(t *testing.T) {
-	_, err := newCoreAudioBackend().List(context.Background())
+	_, err := NewBackend().List(context.Background())
 	if !errors.Is(err, errCoreAudioUnavailable) {
 		t.Fatalf("List() error = %v, want %v", err, errCoreAudioUnavailable)
 	}

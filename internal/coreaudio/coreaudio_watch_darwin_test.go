@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package main
+package coreaudio
 
 import (
 	"context"
@@ -9,15 +9,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olujicz/macmix/internal/audio"
 )
 
 // The Core Audio backend must offer the optional watch capability, and
 // registering and releasing listeners must be safe to repeat.
 func TestCoreAudioBackendWatchesAndReleasesListeners(t *testing.T) {
-	backend := newCoreAudioBackend()
-	watcher, ok := backend.(MixerWatcher)
+	backend := NewBackend()
+	watcher, ok := backend.(audio.Watcher)
 	if !ok {
-		t.Fatal("Core Audio backend does not implement MixerWatcher")
+		t.Fatal("Core Audio backend does not implement audio.Watcher")
 	}
 	closer, ok := backend.(interface{ Close() error })
 	if !ok {
@@ -60,8 +62,8 @@ func TestCoreAudioBackendWatchesAndReleasesListeners(t *testing.T) {
 }
 
 func TestCoreAudioCloseEndsAWatchWithBackgroundContext(t *testing.T) {
-	backend := newCoreAudioBackend()
-	watcher := backend.(MixerWatcher)
+	backend := NewBackend()
+	watcher := backend.(audio.Watcher)
 	closer := backend.(interface{ Close() error })
 
 	changes, err := watcher.Watch(context.Background())
@@ -109,7 +111,8 @@ func TestCoreAudioNotificationDoesNotWaitForSubscriberTeardown(t *testing.T) {
 }
 
 // This one moves the machine's actual output volume, so it stays opt-in.
-// Run it with MACMIX_LIVE_AUDIO=1 go test -run Live ./...
+// Run it with:
+// MACMIX_LIVE_AUDIO=1 just test -run TestCoreAudioNotifiesOnExternalVolumeChange
 func TestCoreAudioNotifiesOnExternalVolumeChange(t *testing.T) {
 	if os.Getenv("MACMIX_LIVE_AUDIO") != "1" {
 		t.Skip("set MACMIX_LIVE_AUDIO=1 to run tests that change the system volume")
@@ -125,12 +128,12 @@ func TestCoreAudioNotifiesOnExternalVolumeChange(t *testing.T) {
 	}
 	defer setSystemVolume(original)
 
-	backend := newCoreAudioBackend()
+	backend := NewBackend()
 	defer backend.(interface{ Close() error }).Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changes, err := backend.(MixerWatcher).Watch(ctx)
+	changes, err := backend.(audio.Watcher).Watch(ctx)
 	if err != nil {
 		t.Skipf("Core Audio is unavailable on this host: %v", err)
 	}
