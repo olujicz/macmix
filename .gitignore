@@ -2,6 +2,7 @@
 AGENTS.md
 docs/
 .worktrees/
+.agents/
 
 # Generated binaries and Go build/test output.
 /bin/

@@ -20,30 +20,60 @@ import (
 	"sync"
 )
 
-// coreAudioWatchers fans Core Audio property notifications out to every
-// subscriber. notifyMu guards the subscriber set and is the only lock a Core
-// Audio thread ever takes; registryMu guards the C-side listener registry, so
-// a callback can never block behind a call into Core Audio.
-var coreAudioWatchers = struct {
-	notifyMu   sync.Mutex
-	subscribed map[chan struct{}]struct{}
+type coreAudioSubscriber struct {
+	changes chan struct{}
+	done    chan struct{}
 
-	registryMu sync.Mutex
-	watching   int
-}{subscribed: map[chan struct{}]struct{}{}}
+	mu     sync.Mutex
+	closed bool
+	once   sync.Once
+}
+
+func (subscriber *coreAudioSubscriber) notify() {
+	// TryLock is intentional: this function runs on a Core Audio callback
+	// thread. Missing one notification is safe because polling remains active.
+	if !subscriber.mu.TryLock() {
+		return
+	}
+	defer subscriber.mu.Unlock()
+	if subscriber.closed {
+		return
+	}
+	select {
+	case subscriber.changes <- struct{}{}:
+	default:
+	}
+}
+
+func (subscriber *coreAudioSubscriber) close() {
+	subscriber.mu.Lock()
+	defer subscriber.mu.Unlock()
+	if subscriber.closed {
+		return
+	}
+	subscriber.closed = true
+	close(subscriber.done)
+	close(subscriber.changes)
+}
+
+// coreAudioWatchers fans Core Audio property notifications out to every
+// subscriber. sync.Map keeps the callback off a blocking subscriber-set lock;
+// registryMu guards the C-side listener registry and is never taken by the
+// callback.
+var coreAudioWatchers = struct {
+	subscribed sync.Map
+
+	registryMu  sync.Mutex
+	lifecycleMu sync.Mutex
+	watching    int
+}{}
 
 //export macmixNotifyChange
 func macmixNotifyChange() {
-	coreAudioWatchers.notifyMu.Lock()
-	defer coreAudioWatchers.notifyMu.Unlock()
-	for changes := range coreAudioWatchers.subscribed {
-		// Coalesce: a subscriber that has not drained its last notification
-		// does not need a second one, and the audio thread must not block.
-		select {
-		case changes <- struct{}{}:
-		default:
-		}
-	}
+	coreAudioWatchers.subscribed.Range(func(_, value any) bool {
+		value.(*coreAudioSubscriber).notify()
+		return true
+	})
 }
 
 // Watch registers Core Audio property listeners for the device list, the
@@ -54,6 +84,8 @@ func (coreAudioBackend) Watch(ctx context.Context) (<-chan struct{}, error) {
 		return nil, err
 	}
 
+	coreAudioWatchers.lifecycleMu.Lock()
+	defer coreAudioWatchers.lifecycleMu.Unlock()
 	coreAudioWatchers.registryMu.Lock()
 	var message *C.char
 	status := C.macmix_start_watching(&message)
@@ -62,49 +94,72 @@ func (coreAudioBackend) Watch(ctx context.Context) (<-chan struct{}, error) {
 		return nil, takeCoreAudioError("watch devices", C.int(status), message)
 	}
 	coreAudioWatchers.watching++
+
+	subscriber := &coreAudioSubscriber{
+		changes: make(chan struct{}, 1),
+		done:    make(chan struct{}),
+	}
+	coreAudioWatchers.subscribed.Store(subscriber, subscriber)
 	coreAudioWatchers.registryMu.Unlock()
 
-	changes := make(chan struct{}, 1)
-	coreAudioWatchers.notifyMu.Lock()
-	coreAudioWatchers.subscribed[changes] = struct{}{}
-	coreAudioWatchers.notifyMu.Unlock()
-
 	go func() {
-		<-ctx.Done()
-		// Unsubscribe and close under the same lock the notifier sends
-		// under, so a send can never race the close.
-		coreAudioWatchers.notifyMu.Lock()
-		delete(coreAudioWatchers.subscribed, changes)
-		close(changes)
-		coreAudioWatchers.notifyMu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-subscriber.done:
+		}
+		releaseCoreAudioSubscriber(subscriber)
+	}()
+	return subscriber.changes, nil
+}
+
+func releaseCoreAudioSubscriber(subscriber *coreAudioSubscriber) {
+	subscriber.once.Do(func() {
+		coreAudioWatchers.subscribed.Delete(subscriber)
+		subscriber.close()
 
 		coreAudioWatchers.registryMu.Lock()
 		defer coreAudioWatchers.registryMu.Unlock()
-		coreAudioWatchers.watching--
-		if coreAudioWatchers.watching <= 0 {
-			coreAudioWatchers.watching = 0
+		if coreAudioWatchers.watching > 0 {
+			coreAudioWatchers.watching--
+		}
+		if coreAudioWatchers.watching == 0 {
 			C.macmix_stop_watching()
 		}
-	}()
-	return changes, nil
+	})
 }
 
 // Close releases every Core Audio listener MacMix registered.
 func (coreAudioBackend) Close() error {
+	coreAudioWatchers.lifecycleMu.Lock()
+	defer coreAudioWatchers.lifecycleMu.Unlock()
+	stopAllCoreAudioWatches()
+	return nil
+}
+
+func stopAllCoreAudioWatches() {
+	coreAudioWatchers.subscribed.Range(func(_, value any) bool {
+		releaseCoreAudioSubscriber(value.(*coreAudioSubscriber))
+		return true
+	})
 	coreAudioWatchers.registryMu.Lock()
-	defer coreAudioWatchers.registryMu.Unlock()
 	coreAudioWatchers.watching = 0
 	C.macmix_stop_watching()
-	return nil
+	coreAudioWatchers.registryMu.Unlock()
 }
 
 // syncDeviceWatches keeps the per-device listeners in step with the device
 // list. It is a no-op while nothing is watching.
-func syncDeviceWatches() {
+func syncDeviceWatches() C.OSStatus {
 	coreAudioWatchers.registryMu.Lock()
 	defer coreAudioWatchers.registryMu.Unlock()
 	if coreAudioWatchers.watching == 0 {
-		return
+		return C.noErr
 	}
-	C.macmix_sync_device_watches()
+	return C.macmix_sync_device_watches()
+}
+
+func disableCoreAudioWatches() {
+	coreAudioWatchers.lifecycleMu.Lock()
+	defer coreAudioWatchers.lifecycleMu.Unlock()
+	stopAllCoreAudioWatches()
 }

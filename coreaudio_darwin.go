@@ -245,10 +245,13 @@ static OSStatus macmix_read_volume(
 		if (status != noErr) {
 			return status;
 		}
-		*value = scalar;
-		*has_property = 1;
-		*settable = macmix_is_settable(device, address) ? 1 : 0;
-		return noErr;
+		if (!*has_property) {
+			*value = scalar;
+			*has_property = 1;
+		}
+		if (macmix_is_settable(device, address)) {
+			*settable = 1;
+		}
 	}
 	return noErr;
 }
@@ -278,10 +281,13 @@ static OSStatus macmix_read_mute(
 		if (status != noErr) {
 			return status;
 		}
-		*value = muted != 0;
-		*has_property = 1;
-		*settable = macmix_is_settable(device, address) ? 1 : 0;
-		return noErr;
+		if (!*has_property) {
+			*value = muted != 0;
+			*has_property = 1;
+		}
+		if (macmix_is_settable(device, address)) {
+			*settable = 1;
+		}
 	}
 	return noErr;
 }
@@ -446,6 +452,9 @@ int macmix_list_devices(
 			free(ids);
 			return macmix_set_status_error(error_message, "read volume", status);
 		}
+		if (!item->volume_settable) {
+			item->has_volume = 0;
+		}
 		status = macmix_read_mute(
 			ids[index], channels, &item->muted,
 			&item->has_mute, &item->mute_settable);
@@ -453,6 +462,9 @@ int macmix_list_devices(
 			macmix_free_devices(result, device_count);
 			free(ids);
 			return macmix_set_status_error(error_message, "read mute", status);
+		}
+		if (!item->mute_settable) {
+			item->has_mute = 0;
 		}
 		(*count)++;
 	}
@@ -671,11 +683,14 @@ static AudioDeviceID macmix_watched_devices[MACMIX_MAX_WATCHED_DEVICES];
 static size_t macmix_watched_device_count = 0;
 static bool macmix_system_watched = false;
 
-static void macmix_apply_listeners(
+void macmix_stop_watching(void);
+
+static OSStatus macmix_apply_listeners(
 		AudioObjectID object,
 		const macmix_watch_target *targets,
 		size_t target_count,
 		bool add) {
+	OSStatus first_error = noErr;
 	for (size_t index = 0; index < target_count; index++) {
 		AudioObjectPropertyAddress address = macmix_address(
 			targets[index].selector,
@@ -684,14 +699,19 @@ static void macmix_apply_listeners(
 		if (!AudioObjectHasProperty(object, &address)) {
 			continue;
 		}
+		OSStatus status;
 		if (add) {
-			AudioObjectAddPropertyListener(
+			status = AudioObjectAddPropertyListener(
 				object, &address, macmix_listener_proc, NULL);
 		} else {
-			AudioObjectRemovePropertyListener(
+			status = AudioObjectRemovePropertyListener(
 				object, &address, macmix_listener_proc, NULL);
 		}
+		if (status != noErr && first_error == noErr) {
+			first_error = status;
+		}
 	}
+	return first_error;
 }
 
 static bool macmix_contains_device(
@@ -721,8 +741,13 @@ OSStatus macmix_sync_device_watches(void) {
 			index++;
 			continue;
 		}
-		macmix_apply_listeners(watched, macmix_device_targets,
+		OSStatus listener_status = macmix_apply_listeners(
+			watched, macmix_device_targets,
 			MACMIX_TARGET_COUNT(macmix_device_targets), false);
+		if (listener_status != noErr) {
+			free(ids);
+			return listener_status;
+		}
 		macmix_watched_devices[index] =
 			macmix_watched_devices[macmix_watched_device_count - 1];
 		macmix_watched_device_count--;
@@ -736,8 +761,17 @@ OSStatus macmix_sync_device_watches(void) {
 		if (macmix_watched_device_count >= MACMIX_MAX_WATCHED_DEVICES) {
 			break;
 		}
-		macmix_apply_listeners(ids[index], macmix_device_targets,
+		OSStatus listener_status = macmix_apply_listeners(
+			ids[index], macmix_device_targets,
 			MACMIX_TARGET_COUNT(macmix_device_targets), true);
+		if (listener_status != noErr) {
+			// A device may have accepted some targets before rejecting another;
+			// remove the partial registration before reporting the failure.
+			macmix_apply_listeners(ids[index], macmix_device_targets,
+				MACMIX_TARGET_COUNT(macmix_device_targets), false);
+			free(ids);
+			return listener_status;
+		}
 		macmix_watched_devices[macmix_watched_device_count++] = ids[index];
 	}
 
@@ -747,12 +781,20 @@ OSStatus macmix_sync_device_watches(void) {
 
 OSStatus macmix_start_watching(char **error_message) {
 	if (!macmix_system_watched) {
-		macmix_apply_listeners(kAudioObjectSystemObject, macmix_system_targets,
+		OSStatus listener_status = macmix_apply_listeners(
+			kAudioObjectSystemObject, macmix_system_targets,
 			MACMIX_TARGET_COUNT(macmix_system_targets), true);
+		if (listener_status != noErr) {
+			macmix_apply_listeners(kAudioObjectSystemObject, macmix_system_targets,
+				MACMIX_TARGET_COUNT(macmix_system_targets), false);
+			macmix_set_status_error(error_message, "watch devices", listener_status);
+			return listener_status;
+		}
 		macmix_system_watched = true;
 	}
 	OSStatus status = macmix_sync_device_watches();
 	if (status != noErr) {
+		macmix_stop_watching();
 		macmix_set_status_error(error_message, "watch devices", status);
 	}
 	return status;
@@ -785,6 +827,10 @@ type coreAudioBackend struct{}
 
 func newCoreAudioBackend() MixerBackend { return coreAudioBackend{} }
 
+func usableSoftwareControl(hasProperty, settable int) bool {
+	return hasProperty != 0 && settable != 0
+}
+
 func (coreAudioBackend) List(ctx context.Context) ([]Device, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -809,11 +855,11 @@ func (coreAudioBackend) List(ctx context.Context) ([]Device, error) {
 			IsDefaultOutput: item.is_default_output != 0,
 			Output:          &OutputState{Channels: int(item.output_channels)},
 		}
-		if item.has_volume != 0 {
+		if usableSoftwareControl(int(item.has_volume), int(item.volume_settable)) {
 			volume := float64(item.volume)
 			device.Output.Volume = &volume
 		}
-		if item.has_mute != 0 {
+		if usableSoftwareControl(int(item.has_mute), int(item.mute_settable)) {
 			muted := item.muted != 0
 			device.Output.Muted = &muted
 		}
@@ -821,7 +867,12 @@ func (coreAudioBackend) List(ctx context.Context) ([]Device, error) {
 	}
 	// The device list just changed shape; bring the per-device listeners in
 	// line with it.
-	syncDeviceWatches()
+	if syncDeviceWatches() != 0 {
+		// Watching is optional. If a later device-list sync cannot register a
+		// listener, close the subscription and let the model fall back to its
+		// faster polling interval.
+		disableCoreAudioWatches()
+	}
 	return devices, nil
 }
 

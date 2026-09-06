@@ -66,7 +66,12 @@ The help view follows the same rule and shows only essential bindings
 when space is limited. The selected output is marked by an accent frame and
 scale markers, fixed-level outputs are marked with `⊘`, and the footer wraps
 without hiding actions on narrower terminals. Switching the default output
-shows a short confirmation message.
+shows a short confirmation message. The header includes the live output count,
+and the main view keeps the focused output, level, and state visible above the
+meters. Status messages pair semantic markers with text so they remain clear
+without color. Refreshes and writes show concise contextual operation text, and
+the footer and help view only show volume and mute controls available for the
+focused output. The mute action is labeled `mute` or `unmute` as appropriate.
 
 Volume bars draw their topmost row as a partial-height block, so a bar row
 worth 10% still resolves to 1.25%. Every cell of a live bar is painted with the

@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/compat"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -104,6 +105,10 @@ var (
 
 	barFixedStyle = lipgloss.NewStyle().
 			Foreground(compat.AdaptiveColor{Light: lipgloss.Color("#475569"), Dark: lipgloss.Color("#94A3B8")})
+
+	focusSummaryStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(compat.AdaptiveColor{Light: lipgloss.Color("#0E7490"), Dark: lipgloss.Color("#67E8F9")})
 
 	barFrameStyle = lipgloss.NewStyle().
 			Foreground(compat.AdaptiveColor{Light: lipgloss.Color("#64748B"), Dark: lipgloss.Color("#64748B")})
@@ -223,7 +228,13 @@ var defaultKeyMap = keyMap{
 func combinedBinding(label, description string, bindings ...key.Binding) key.Binding {
 	keys := make([]string, 0)
 	for _, binding := range bindings {
+		if !binding.Enabled() {
+			continue
+		}
 		keys = append(keys, binding.Keys()...)
+	}
+	if len(keys) == 0 {
+		return key.NewBinding(key.WithHelp(label, description), key.WithDisabled())
 	}
 	return key.NewBinding(key.WithKeys(keys...), key.WithHelp(label, description))
 }
@@ -262,6 +273,38 @@ func newHelpStyles() help.Styles {
 	return styles
 }
 
+func (m model) activeKeyMap() keyMap {
+	k := defaultKeyMap
+	device, ok := m.focusedOutput()
+	if !ok {
+		return k
+	}
+
+	if !hasSoftwareVolume(device) {
+		for _, binding := range []*key.Binding{
+			&k.VolumeUp,
+			&k.VolumeDown,
+			&k.VolumeFineUp,
+			&k.VolumeFineDown,
+			&k.VolumeCoarseUp,
+			&k.VolumeCoarseDown,
+			&k.VolumeMax,
+			&k.VolumeMin,
+			&k.SetLevel,
+		} {
+			binding.Unbind()
+		}
+	}
+
+	if device.Output == nil || device.Output.Muted == nil {
+		k.Mute.Unbind()
+	} else if *device.Output.Muted {
+		k.Mute.SetHelp("m", "unmute")
+	}
+
+	return k
+}
+
 type statusLevel uint8
 
 const (
@@ -271,26 +314,31 @@ const (
 )
 
 type model struct {
-	client   MixerBackend
-	devices  []Device
-	selected int
-	width    int
-	height   int
-	loading  bool
-	busyUID  string
-	showHelp bool
-	err      error
-	notice   string
-	level    statusLevel
-	helpView help.Model
-	watching bool
-	changes  <-chan struct{}
+	client       MixerBackend
+	devices      []Device
+	selected     int
+	width        int
+	height       int
+	loading      bool
+	busyUID      string
+	showHelp     bool
+	err          error
+	notice       string
+	level        statusLevel
+	helpView     help.Model
+	watching     bool
+	changes      <-chan struct{}
+	colorProfile colorprofile.Profile
 	// queued holds the most recent volume target per output that could not be
 	// sent because another backend call was still in flight. Coalescing here
 	// keeps held keys and wheel scrolling responsive without racing Core
 	// Audio, and keying by output means moving focus mid-flight cannot drop a
 	// pending change.
 	queued volumeQueue
+	// volumeBaselines keeps the last confirmed value for outputs with an
+	// optimistic edit, so a failed write can restore the display honestly.
+	volumeBaselines map[string]float64
+	inFlightVolume  *volumeRequest
 }
 
 type volumeRequest struct {
@@ -322,11 +370,13 @@ func (q volumeQueue) pop() (volumeRequest, volumeQueue, bool) {
 type devicesMsg struct {
 	devices []Device
 	err     error
+	status  error
 }
 
 type actionMsg struct {
 	err    error
 	notice string
+	volume *volumeRequest
 }
 
 type clearNoticeMsg struct {
@@ -342,6 +392,8 @@ type watchStartedMsg struct {
 // externalChangeMsg reports that the audio configuration changed outside
 // MacMix — the menu bar, media keys, or a device coming and going.
 type externalChangeMsg struct{}
+
+type watchEndedMsg struct{}
 
 type pollMsg struct{}
 
@@ -512,7 +564,7 @@ func waitForChangeCmd(changes <-chan struct{}) tea.Cmd {
 	}
 	return func() tea.Msg {
 		if _, ok := <-changes; !ok {
-			return nil
+			return watchEndedMsg{}
 		}
 		return externalChangeMsg{}
 	}
@@ -538,12 +590,16 @@ func (m *model) backgroundRefresh() tea.Cmd {
 }
 
 func (m model) refreshCmd() tea.Cmd {
+	return m.refreshCmdWithStatus(nil)
+}
+
+func (m model) refreshCmdWithStatus(status error) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), commandLimit)
 		defer cancel()
 		devices, err := client.List(ctx)
-		return devicesMsg{devices: devices, err: err}
+		return devicesMsg{devices: devices, err: err, status: status}
 	}
 }
 
@@ -552,10 +608,16 @@ func (m model) actionCmd(action func(context.Context) error) tea.Cmd {
 }
 
 func (m model) actionCmdWithNotice(action func(context.Context) error, notice string) tea.Cmd {
+	return m.actionCmdWithVolume(action, notice, nil)
+}
+
+func (m model) actionCmdWithVolume(
+	action func(context.Context) error, notice string, volume *volumeRequest,
+) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), commandLimit)
 		defer cancel()
-		return actionMsg{err: action(ctx), notice: notice}
+		return actionMsg{err: action(ctx), notice: notice, volume: volume}
 	}
 }
 
@@ -616,6 +678,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		compat.HasDarkBackground = message.IsDark()
 		m.helpView.Styles = newHelpStyles()
 
+	case tea.ColorProfileMsg:
+		m.colorProfile = message.Profile
+
 	case tea.WindowSizeMsg:
 		m.width = message.Width
 		m.height = message.Height
@@ -626,27 +691,39 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = message.err
 		if message.err == nil {
 			m.setDevices(message.devices)
-			if m.notice == "" {
+			m.reapplyPendingVolumes()
+			if message.status != nil {
+				m.err = message.status
+			} else if m.notice == "" {
 				m.level = statusNone
 			}
 			if cmd := m.dequeueVolume(); cmd != nil {
 				return m, cmd
 			}
 		} else {
-			m.queued = nil
 			m.notice = ""
 			m.level = statusNone
+			if cmd := m.dequeueVolume(); cmd != nil {
+				return m, cmd
+			}
 		}
 
 	case actionMsg:
 		m.err = message.err
 		if message.err != nil {
-			m.queued = nil
+			m.restorePendingVolumes()
+			m.inFlightVolume = nil
+			if len(m.queued) == 0 {
+				m.volumeBaselines = nil
+			}
 			m.notice = ""
 			m.level = statusNone
-			m.loading = false
+			m.loading = true
 			m.busyUID = ""
-			return m, nil
+			return m, m.refreshCmdWithStatus(message.err)
+		}
+		if message.volume != nil {
+			m.finishVolumeRequest(*message.volume)
 		}
 		if message.notice == "" {
 			if cmd := m.dequeueVolume(); cmd != nil {
@@ -676,6 +753,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.changes = message.changes
 			return m, waitForChangeCmd(message.changes)
 		}
+
+	case watchEndedMsg:
+		m.watching = false
+		m.changes = nil
+		return m, m.pollCmd()
 
 	case externalChangeMsg:
 		return m, tea.Batch(waitForChangeCmd(m.changes), m.backgroundRefresh())
@@ -826,6 +908,7 @@ func (m *model) applyFocusedVolume(next func(current int) int) tea.Cmd {
 
 	// Show the new level immediately so repeated presses stay in step with the
 	// keyboard instead of the round trip to Core Audio.
+	m.rememberVolumeBaseline(device)
 	m.previewFocusedVolume(target)
 	m.busyUID = device.UID
 	if m.loading {
@@ -834,10 +917,11 @@ func (m *model) applyFocusedVolume(next func(current int) int) tea.Cmd {
 	}
 
 	m.loading = true
-	uid := device.UID
-	return m.actionCmd(func(ctx context.Context) error {
-		return m.client.SetVolume(ctx, uid, target)
-	})
+	request := volumeRequest{uid: device.UID, percent: target}
+	m.inFlightVolume = &request
+	return m.actionCmdWithVolume(func(ctx context.Context) error {
+		return m.client.SetVolume(ctx, request.uid, request.percent)
+	}, "", &request)
 }
 
 // previewFocusedVolume applies an optimistic level to the focused output. The
@@ -854,6 +938,70 @@ func (m *model) previewFocusedVolume(percent int) {
 	m.devices[m.selected] = device
 }
 
+func (m *model) rememberVolumeBaseline(device Device) {
+	if device.Output == nil || device.Output.Volume == nil {
+		return
+	}
+	if m.volumeBaselines == nil {
+		m.volumeBaselines = make(map[string]float64)
+	}
+	if _, ok := m.volumeBaselines[device.UID]; !ok {
+		m.volumeBaselines[device.UID] = *device.Output.Volume
+	}
+}
+
+func (m *model) restorePendingVolumes() {
+	for index, device := range m.devices {
+		baseline, ok := m.volumeBaselines[device.UID]
+		if !ok || device.Output == nil {
+			continue
+		}
+		state := *device.Output
+		state.Volume = &baseline
+		device.Output = &state
+		m.devices[index] = device
+	}
+}
+
+func (m model) hasQueuedVolumeFor(uid string) bool {
+	for _, request := range m.queued {
+		if request.uid == uid {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *model) finishVolumeRequest(request volumeRequest) {
+	if m.inFlightVolume != nil && *m.inFlightVolume == request {
+		m.inFlightVolume = nil
+	}
+	if !m.hasQueuedVolumeFor(request.uid) {
+		delete(m.volumeBaselines, request.uid)
+	}
+}
+
+func (m *model) reapplyPendingVolumes() {
+	targets := make(map[string]int)
+	if m.inFlightVolume != nil {
+		targets[m.inFlightVolume.uid] = m.inFlightVolume.percent
+	}
+	for _, request := range m.queued {
+		targets[request.uid] = request.percent
+	}
+	for index, device := range m.devices {
+		target, ok := targets[device.UID]
+		if !ok || device.Output == nil || device.Output.Volume == nil {
+			continue
+		}
+		state := *device.Output
+		scalar := float64(target) / 100
+		state.Volume = &scalar
+		device.Output = &state
+		m.devices[index] = device
+	}
+}
+
 // dequeueVolume sends the latest coalesced volume target, if any, so only one
 // SetVolume call is ever in flight.
 func (m *model) dequeueVolume() tea.Cmd {
@@ -864,9 +1012,10 @@ func (m *model) dequeueVolume() tea.Cmd {
 	m.queued = remaining
 	m.loading = true
 	m.busyUID = request.uid
-	return m.actionCmd(func(ctx context.Context) error {
+	m.inFlightVolume = &request
+	return m.actionCmdWithVolume(func(ctx context.Context) error {
 		return m.client.SetVolume(ctx, request.uid, request.percent)
-	})
+	}, "", &request)
 }
 
 func (m *model) toggleFocusedMute() tea.Cmd {
@@ -913,6 +1062,10 @@ func (m model) View() tea.View {
 	builder.WriteString(centerBlock(m.renderHeader(), m.width))
 	builder.WriteString("\n")
 	builder.WriteString(m.renderDivider())
+	if len(m.devices) > 0 && !m.compactLayout() && !m.terminalTooNarrow() {
+		builder.WriteString("\n")
+		builder.WriteString(centerBlock(m.renderFocusSummary(), m.width))
+	}
 	builder.WriteString("\n\n")
 
 	if m.showHelp {
@@ -934,7 +1087,7 @@ func (m model) View() tea.View {
 	} else {
 		mainContent = m.renderColumns()
 	}
-	builder.WriteString(centerBlock(mainContent, m.width))
+	builder.WriteString(centerBlock(truncateBlock(mainContent, m.width), m.width))
 
 	builder.WriteString("\n")
 	builder.WriteString(centerBlock(m.renderStatusLine(), m.width))
@@ -948,6 +1101,8 @@ func (m model) renderView(content string) tea.View {
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
+	view.ReportFocus = true
+	view.KeyboardEnhancements.ReportEventTypes = true
 	view.WindowTitle = "MacMix"
 	return view
 }
@@ -986,6 +1141,17 @@ func centerBlock(content string, width int) string {
 	return strings.Join(lines, "\n")
 }
 
+func truncateBlock(content string, width int) string {
+	if content == "" || width <= 0 {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for index := range lines {
+		lines[index] = truncate(lines[index], width)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m model) renderMinimalView() tea.View {
 	lines := make([]string, 0, m.height)
 	m.appendBoundedLines(&lines, centerBlock(m.renderHeader(), m.width))
@@ -1018,6 +1184,7 @@ func (m model) renderMinimalView() tea.View {
 
 func (m model) renderMinimalHelpView() tea.View {
 	lines := make([]string, 0, m.height)
+	k := m.activeKeyMap()
 	add := func(content string) {
 		if m.width > 0 {
 			content = truncate(content, m.width)
@@ -1030,10 +1197,18 @@ func (m model) renderMinimalHelpView() tea.View {
 		add(strings.Repeat("─", maxInt(m.width, 1)))
 	}
 	if m.height >= 3 {
-		add("↑↓ volume · ←→ focus · Enter switch")
+		actions := []string{"←→ focus", "Enter switch"}
+		if k.VolumeUp.Enabled() {
+			actions = append([]string{"↑↓ volume"}, actions...)
+		}
+		add(strings.Join(actions, " · "))
 	}
 	if m.height >= 4 {
-		add("m mute · r refresh · Esc close")
+		actions := []string{"r refresh", "Esc close"}
+		if k.Mute.Enabled() {
+			actions = append([]string{k.Mute.Help().Key + " " + k.Mute.Help().Desc}, actions...)
+		}
+		add(strings.Join(actions, " · "))
 	}
 
 	return m.renderView(strings.Join(lines, "\n"))
@@ -1048,25 +1223,93 @@ func renderActionStatus(err error) string {
 
 func (m model) renderStatusLine() string {
 	if m.err != nil {
-		message := "Error: " + m.err.Error()
+		message := "× Error: " + m.err.Error()
 		if m.width > 0 {
 			message = truncate(message, m.width)
 		}
 		return errorStyle.Render(message)
 	}
 	if m.notice == "" {
+		if m.loading && len(m.devices) > 0 {
+			return m.renderOperationStatus()
+		}
 		return " "
 	}
 
-	message := m.notice
+	message := "✓ " + m.notice
+	style := defaultStyle
+	if m.level == statusWarning {
+		message = "! " + m.notice
+		style = noticeStyle
+	}
 	if m.width > 0 {
 		message = truncate(message, m.width)
 	}
-	style := noticeStyle
-	if m.level == statusNotice {
-		style = mutedStyle
-	}
 	return style.Render(message)
+}
+
+func (m model) renderOperationStatus() string {
+	message := "Refreshing audio devices…"
+	if m.busyUID != "" {
+		message = "Saving audio changes…"
+	}
+	content := mutedStyle.Render(message)
+	if m.width > 0 {
+		content = truncate(content, m.width)
+	}
+	return content
+}
+
+func (m model) renderFocusSummary() string {
+	device, ok := m.focusedOutput()
+	if !ok {
+		return mutedStyle.Render("No focused output")
+	}
+
+	percent := "n/a"
+	state := "FIXED"
+	stateStyle := barFixedStyle
+	if device.Output != nil && device.Output.Volume != nil {
+		percent = fmt.Sprintf("%d%%", volumePercent(device.Output.Volume))
+		state = "READY"
+		stateStyle = defaultStyle
+		if device.Output.Muted == nil {
+			state = "MUTE N/A"
+			stateStyle = barFixedStyle
+		} else if *device.Output.Muted {
+			state = "MUTED"
+			stateStyle = mutedStatusStyle
+		}
+	}
+	if m.busyUID == device.UID {
+		state = "SAVING…"
+		stateStyle = busyFrameStyle
+	}
+
+	separator := mutedStyle.Render("  ·  ")
+	percentText := defaultStyle.Render(percent)
+	stateText := stateStyle.Render(state)
+	defaultText := ""
+	if device.IsDefaultOutput {
+		defaultText = separator + defaultStyle.Render("DEFAULT")
+	}
+	nameWidth := lipgloss.Width(deviceDisplayName(device))
+	if m.width > 0 {
+		nameWidth = m.width - (lipgloss.Width("FOCUSED") + lipgloss.Width(separator) +
+			lipgloss.Width(separator) + lipgloss.Width(percent) +
+			lipgloss.Width(separator) + lipgloss.Width(state) + lipgloss.Width(defaultText))
+	}
+	name := truncateDeviceName(deviceDisplayName(device), nameWidth)
+	if name == "" {
+		name = "output"
+	}
+
+	content := focusSummaryStyle.Render("FOCUSED") + separator + focusStyle.Render(name) +
+		separator + percentText + separator + stateText + defaultText
+	if m.width > 0 {
+		content = truncate(content, m.width)
+	}
+	return content
 }
 
 func (m model) helpModel(width int, showAll bool) help.Model {
@@ -1100,12 +1343,16 @@ func (m model) renderHelp() string {
 	}
 
 	width := m.width - 6
+	mouseHint := "Mouse  wheel adjusts volume · click focuses an output"
+	if !m.activeKeyMap().VolumeUp.Enabled() {
+		mouseHint = "Mouse  click focuses an output"
+	}
 	content := strings.Join([]string{
 		titleStyle.Render("Keyboard shortcuts"),
 		"",
 		m.renderShortcutGroups(width),
 		"",
-		mutedStyle.Render(truncate("Mouse  wheel adjusts volume · click focuses an output", width)),
+		mutedStyle.Render(truncate(mouseHint, width)),
 	}, "\n")
 	return helpStyle.Render(content)
 }
@@ -1117,7 +1364,7 @@ func (m model) renderShortcutGroups(width int) string {
 	// Measure with an unbounded help model so the widget's own truncation
 	// cannot mask an overflowing row.
 	measure := m.helpModel(0, true)
-	groups := defaultKeyMap.FullHelp()
+	groups := m.activeKeyMap().FullHelp()
 
 	rows := make([]string, 0, len(groups))
 	row := make([][]key.Binding, 0, len(groups))
@@ -1139,8 +1386,9 @@ func (m model) renderShortcutGroups(width int) string {
 }
 
 func (m model) renderHelpFooter() string {
-	content := defaultKeyMap.Help.Help().Key + " / " + defaultKeyMap.Escape.Help().Key +
-		" close help  " + defaultKeyMap.Quit.Help().Key + " quit"
+	k := m.activeKeyMap()
+	content := k.Help.Help().Key + " / " + k.Escape.Help().Key +
+		" close help  " + k.Quit.Help().Key + " quit"
 	if m.width > 0 {
 		content = truncate(content, m.width)
 	}
@@ -1163,7 +1411,7 @@ func (m model) minimumHeightFor(barRows int) int {
 		barRows = minBarHeight
 	}
 	overhead := 10 + m.footerLineCount() - 1
-	if m.terminalTooNarrow() {
+	if m.terminalTooNarrow() || m.hasFocusSummary() {
 		overhead++
 	}
 	return overhead + barRows
@@ -1186,13 +1434,17 @@ func (m model) barHeightForLayout() int {
 		return barHeight
 	}
 	available := m.height - (10 + m.footerLineCount() - 1)
-	if m.terminalTooNarrow() {
+	if m.terminalTooNarrow() || m.hasFocusSummary() {
 		available--
 	}
 	if available < minBarHeight {
 		return minBarHeight
 	}
 	return min(maxBarHeight, available)
+}
+
+func (m model) hasFocusSummary() bool {
+	return len(m.devices) > 0 && !m.terminalTooNarrow()
 }
 
 func (m model) renderNarrowTerminal() string {
@@ -1271,7 +1523,11 @@ func (m model) renderHeader() string {
 	}
 
 	label := "DEFAULT:"
-	prefix := " MACMIX  │  DEFAULT: "
+	countLabel := fmt.Sprintf("%d OUTPUTS", len(m.devices))
+	if len(m.devices) == 1 {
+		countLabel = "1 OUTPUT"
+	}
+	prefix := " MACMIX  │  " + countLabel + "  │  DEFAULT: "
 	suffix := "  │  " + percent + "  " + mutedState
 
 	nameStyle := defaultStyle
@@ -1289,7 +1545,7 @@ func (m model) renderHeader() string {
 		nameWidth := m.width - lipgloss.Width(prefix) - lipgloss.Width(suffix)
 		if nameWidth < 4 || lipgloss.Width(prefix)+nameWidth+lipgloss.Width(suffix) > m.width {
 			label = "DEF:"
-			prefix = " MACMIX  │  DEF: "
+			prefix = " MACMIX  │  " + countLabel + "  │  DEF: "
 			nameWidth = m.width - lipgloss.Width(prefix) - lipgloss.Width(suffix)
 		}
 		if nameWidth < 4 {
@@ -1301,6 +1557,8 @@ func (m model) renderHeader() string {
 
 	return titleStyle.Render(" MACMIX ") +
 		mutedStyle.Render("│") +
+		"  " + mutedStyle.Render(countLabel) +
+		"  " + mutedStyle.Render("│") +
 		"  " + mutedStyle.Render(label) + " " + nameStyle.Render(name) +
 		"  " + mutedStyle.Render("│") +
 		"  " + defaultStyle.Render(percent) + "  " + stateStyle.Render(mutedState)
@@ -1318,13 +1576,23 @@ func (m model) renderDivider() string {
 }
 
 func (m model) renderFooter() string {
-	if m.width <= 0 || m.width >= 90 {
-		return m.helpModel(m.width, false).View(defaultKeyMap)
+	k := m.activeKeyMap()
+	if m.width <= 0 || (m.width >= 90 && !m.hasContextualFooter()) {
+		return m.helpModel(m.width, false).View(k)
 	}
 
 	compact := m.width < 30
-	items := footerItems(defaultKeyMap, compact)
+	items := m.contextualFooterItems(compact)
 	return wrapFooterItems(items, m.width)
+}
+
+func (m model) hasContextualFooter() bool {
+	device, ok := m.focusedOutput()
+	return ok && (!hasSoftwareVolume(device) || device.Output.Muted == nil)
+}
+
+func (m model) contextualFooterItems(compact bool) []footerItem {
+	return footerItems(m.activeKeyMap(), compact)
 }
 
 type footerItem struct {
@@ -1344,6 +1612,9 @@ func footerItems(k keyMap, compact bool) []footerItem {
 	}
 	items := make([]footerItem, 0, len(bindings))
 	for _, binding := range bindings {
+		if !binding.Enabled() {
+			continue
+		}
 		help := binding.Help()
 		label := help.Key
 		description := help.Desc
@@ -1609,7 +1880,7 @@ func (m model) columnAtPoint(x, y int) (int, bool) {
 		return 0, false
 	}
 
-	const columnsTop = 3
+	const columnsTop = 4
 	// Title row, the bar body, then the volume, role, and state rows.
 	columnsHeight := m.barHeightForLayout() + 4
 	if y < columnsTop || y >= columnsTop+columnsHeight {

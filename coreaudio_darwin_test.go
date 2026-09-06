@@ -59,6 +59,24 @@ func TestClampPercent(t *testing.T) {
 	}
 }
 
+func TestUsableSoftwareControlRequiresAWritableProperty(t *testing.T) {
+	for _, testCase := range []struct {
+		hasProperty int
+		settable    int
+		want        bool
+	}{
+		{hasProperty: 0, settable: 0, want: false},
+		{hasProperty: 1, settable: 0, want: false},
+		{hasProperty: 0, settable: 1, want: false},
+		{hasProperty: 1, settable: 1, want: true},
+	} {
+		if got := usableSoftwareControl(testCase.hasProperty, testCase.settable); got != testCase.want {
+			t.Errorf("usableSoftwareControl(%d, %d) = %t, want %t",
+				testCase.hasProperty, testCase.settable, got, testCase.want)
+		}
+	}
+}
+
 func TestCoreAudioMethodsHonorCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

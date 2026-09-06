@@ -120,6 +120,43 @@ func TestHeaderShowsDefaultOutputInCompactStatusLine(t *testing.T) {
 	}
 }
 
+func TestHeaderShowsLiveOutputCount(t *testing.T) {
+	volume := 0.28
+	m := model{
+		width: 100,
+		devices: []Device{
+			{Name: "External Headphones", IsDefaultOutput: true, Output: &OutputState{Volume: &volume}},
+			{Name: "Display Audio", Output: &OutputState{Volume: &volume}},
+		},
+	}
+
+	header := ansi.Strip(m.renderHeader())
+	if !strings.Contains(header, "2 OUTPUTS") {
+		t.Fatalf("header = %q, want live output count", header)
+	}
+}
+
+func TestViewShowsFocusedOutputSummary(t *testing.T) {
+	volume := 0.72
+	muted := true
+	m := model{
+		width:    100,
+		height:   30,
+		selected: 1,
+		devices: []Device{
+			{Name: "Speakers", Output: &OutputState{Volume: &volume}},
+			{Name: "Studio Headphones", Output: &OutputState{Volume: &volume, Muted: &muted}},
+		},
+	}
+
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"FOCUSED", "Studio Headphones", "72%", "MUTED"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view = %q, want focused summary to contain %q", view, want)
+		}
+	}
+}
+
 func TestHeaderFitsNarrowTerminalWidth(t *testing.T) {
 	volume := 0.25
 	muted := false
@@ -439,6 +476,17 @@ func TestViewFitsConfiguredTerminalBounds(t *testing.T) {
 	}
 }
 
+func TestEmptyStateFitsANarrowRegularTerminal(t *testing.T) {
+	for _, loading := range []bool{true, false} {
+		m := model{width: 20, height: 12, loading: loading}
+		for lineNumber, line := range strings.Split(m.View().Content, "\n") {
+			if got := lipgloss.Width(line); got > m.width {
+				t.Fatalf("loading=%t line %d width = %d, want at most %d: %q", loading, lineNumber+1, got, m.width, line)
+			}
+		}
+	}
+}
+
 func TestCenterBlockPadsContentWithinTerminalWidth(t *testing.T) {
 	got := centerBlock("AA\nBBBB", 10)
 	want := "   AA\n   BBBB"
@@ -695,6 +743,104 @@ func TestActionStatusRendersErrorsButNotSuccessNotices(t *testing.T) {
 	}
 }
 
+func TestStatusLineUsesSemanticMarkersWithText(t *testing.T) {
+	if got := ansi.Strip((model{err: errors.New("audio device unavailable")}).renderStatusLine()); !strings.HasPrefix(got, "× Error:") {
+		t.Fatalf("error status = %q, want an error marker plus text", got)
+	}
+	if got := ansi.Strip((model{notice: "Volume unavailable", level: statusWarning}).renderStatusLine()); !strings.HasPrefix(got, "! Volume unavailable") {
+		t.Fatalf("warning status = %q, want a warning marker plus text", got)
+	}
+	if got := ansi.Strip((model{notice: "Default output: Studio Headphones", level: statusNotice}).renderStatusLine()); !strings.HasPrefix(got, "✓ Default output:") {
+		t.Fatalf("success status = %q, want a success marker plus text", got)
+	}
+}
+
+func TestLoadingStatusUsesOperationTextWithoutSpinner(t *testing.T) {
+	volume := 0.50
+	m := newModel(&fakeBackend{})
+	m.width = 100
+	m.height = 30
+	m.devices = []Device{{Name: "Speakers", Output: &OutputState{Volume: &volume}}}
+
+	status := ansi.Strip(m.renderStatusLine())
+	if strings.Contains(status, "⠋") {
+		t.Fatalf("loading status = %q, want no spinner", status)
+	}
+	if !strings.Contains(status, "Refreshing audio devices") {
+		t.Fatalf("loading status = %q, want refresh operation text", status)
+	}
+
+	footer := ansi.Strip((model{width: 100, loading: true}).renderFooter())
+	if strings.Contains(footer, "⠋") {
+		t.Fatalf("loading footer = %q, want no spinner", footer)
+	}
+}
+
+func TestUnavailableFocusedControlsAreOmittedFromFooterAndHelp(t *testing.T) {
+	m := model{
+		width: 100,
+		devices: []Device{{
+			Name:   "HDMI Display",
+			Output: &OutputState{Channels: 2},
+		}},
+	}
+
+	footer := ansi.Strip(m.renderFooter())
+	help := ansi.Strip(m.renderHelp())
+	minimalHelp := ansi.Strip((model{
+		width:   40,
+		height:  4,
+		devices: m.devices,
+	}).renderMinimalHelpView().Content)
+	for name, view := range map[string]string{
+		"footer":       footer,
+		"help":         help,
+		"minimal help": minimalHelp,
+	} {
+		for _, unavailable := range []string{"volume", "mute"} {
+			if strings.Contains(view, unavailable) {
+				t.Errorf("%s = %q, should omit unavailable %s control", name, view, unavailable)
+			}
+		}
+	}
+}
+
+func TestMuteHelpUsesFocusedMuteState(t *testing.T) {
+	volume := 0.50
+	for _, test := range []struct {
+		muted bool
+		want  string
+	}{
+		{muted: false, want: "m mute"},
+		{muted: true, want: "m unmute"},
+	} {
+		m := model{
+			width: 100,
+			devices: []Device{{
+				Name:   "Speakers",
+				Output: &OutputState{Volume: &volume, Muted: &test.muted},
+			}},
+		}
+		footer := ansi.Strip(m.renderFooter())
+		help := ansi.Strip(m.renderHelp())
+		for name, view := range map[string]string{"footer": footer, "help": help} {
+			if !strings.Contains(view, test.want) {
+				t.Errorf("%s = %q, want %q", name, view, test.want)
+			}
+		}
+	}
+}
+
+func TestViewRequestsTerminalFocusAndKeyboardEnhancements(t *testing.T) {
+	view := (model{}).View()
+	if !view.ReportFocus {
+		t.Fatal("view.ReportFocus = false, want terminal focus reporting")
+	}
+	if !view.KeyboardEnhancements.ReportEventTypes {
+		t.Fatal("keyboard enhancements do not request event types")
+	}
+}
+
 func TestColumnWidthShrinksForNarrowTerminal(t *testing.T) {
 	m := model{width: 50}
 	if got := m.columnWidthFor(3); got != 15 {
@@ -739,12 +885,12 @@ func TestHelpKeyTogglesOverlayAndEscapeClosesIt(t *testing.T) {
 }
 
 func TestActionErrorPersistsUntilNextKeypress(t *testing.T) {
-	m := model{}
+	m := model{client: &fakeBackend{}}
 	wantErr := errors.New("audio device unavailable")
 	updated, _ := m.Update(actionMsg{err: wantErr})
 	withError := updated.(model)
-	if withError.loading {
-		t.Fatal("action error left model loading")
+	if !withError.loading {
+		t.Fatal("action error did not start a recovery refresh")
 	}
 	if withError.err == nil || withError.err.Error() != wantErr.Error() {
 		t.Fatalf("action error = %v, want %v", withError.err, wantErr)
@@ -753,6 +899,96 @@ func TestActionErrorPersistsUntilNextKeypress(t *testing.T) {
 	updated, _ = withError.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	if updated.(model).err != nil {
 		t.Fatalf("error after next keypress = %v, want cleared", updated.(model).err)
+	}
+}
+
+func TestFailedVolumeActionRestoresTheOptimisticPreview(t *testing.T) {
+	wantErr := errors.New("volume write failed")
+	fake := &failingVolumeBackend{err: wantErr}
+	volume := 0.50
+	m := model{
+		client:  fake,
+		devices: []Device{{UID: "speakers", Name: "Speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	cmd := m.adjustFocusedVolume(volumeStep)
+	if cmd == nil {
+		t.Fatal("volume adjustment returned no command")
+	}
+	if got := volumePercent(m.devices[0].Output.Volume); got != 55 {
+		t.Fatalf("optimistic volume = %d%%, want 55%% before completion", got)
+	}
+
+	result := cmd().(actionMsg)
+	updated, recovery := m.Update(result)
+	failed := updated.(model)
+	if got := volumePercent(failed.devices[0].Output.Volume); got != 50 {
+		t.Fatalf("volume after failed action = %d%%, want rollback to 50%%", got)
+	}
+	if len(failed.queued) != 0 {
+		t.Fatalf("queued volume after failed action = %#v, want empty", failed.queued)
+	}
+	if recovery == nil {
+		t.Fatal("failed volume action did not schedule a recovery refresh")
+	}
+}
+
+func TestFailedVolumeActionKeepsLaterQueuedEdits(t *testing.T) {
+	wantErr := errors.New("volume write failed")
+	fake := &failingVolumeBackend{err: wantErr}
+	volume := 0.50
+	m := model{
+		client:  fake,
+		devices: []Device{{UID: "speakers", Name: "Speakers", Output: &OutputState{Volume: &volume}}},
+	}
+
+	first := m.adjustFocusedVolume(volumeStep)
+	if first == nil {
+		t.Fatal("initial volume adjustment returned no command")
+	}
+	if queued := m.adjustFocusedVolume(volumeStep); queued != nil {
+		t.Fatal("queued volume adjustment issued a concurrent command")
+	}
+	if len(m.queued) != 1 || m.queued[0].percent != 60 {
+		t.Fatalf("queued volume = %#v, want a retained 60%% edit", m.queued)
+	}
+
+	updated, recovery := m.Update(first().(actionMsg))
+	failed := updated.(model)
+	if recovery == nil {
+		t.Fatal("failed volume action did not schedule recovery")
+	}
+	if len(failed.queued) != 1 || failed.queued[0].percent != 60 {
+		t.Fatalf("queued volume after failure = %#v, want retained 60%% edit", failed.queued)
+	}
+	if got := volumePercent(failed.devices[0].Output.Volume); got != 50 {
+		t.Fatalf("volume after failed action = %d%%, want rollback to 50%%", got)
+	}
+}
+
+func TestRefreshReappliesQueuedVolumeBeforeFlushingIt(t *testing.T) {
+	fake := &fakeBackend{}
+	volume := 0.50
+	m := model{
+		client:          fake,
+		loading:         true,
+		devices:         []Device{{UID: "speakers", IsAlive: true, Output: &OutputState{Volume: &volume}}},
+		queued:          volumeQueue{{uid: "speakers", percent: 60}},
+		volumeBaselines: map[string]float64{"speakers": volume},
+	}
+
+	updated, cmd := m.Update(devicesMsg{devices: []Device{{
+		UID: "speakers", IsAlive: true, Output: &OutputState{Volume: &volume},
+	}}})
+	refreshed := updated.(model)
+	if got := volumePercent(refreshed.devices[0].Output.Volume); got != 60 {
+		t.Fatalf("volume after refresh = %d%%, want queued 60%% preview", got)
+	}
+	if cmd == nil {
+		t.Fatal("refresh did not flush the queued volume")
+	}
+	if result := cmd().(actionMsg); result.err != nil || fake.setVolume != 60 {
+		t.Fatalf("queued volume action = %#v, SetVolume=%d, want successful 60%% write", result, fake.setVolume)
 	}
 }
 
@@ -779,6 +1015,17 @@ func (f *fakeBackend) SetVolume(_ context.Context, uid string, percent int) erro
 func (f *fakeBackend) ToggleMute(_ context.Context, uid string) error {
 	f.muteUID = uid
 	return nil
+}
+
+type failingVolumeBackend struct {
+	fakeBackend
+	err error
+}
+
+func (f *failingVolumeBackend) SetVolume(_ context.Context, uid string, percent int) error {
+	f.setVolumeUID = uid
+	f.setVolume = percent
+	return f.err
 }
 
 func TestAdjustFocusedVolumeUsesSelectedOutput(t *testing.T) {
@@ -1276,6 +1523,24 @@ func TestWatchFailureFallsBackToPollingWithoutAnError(t *testing.T) {
 	}
 	if fallback.pollCmd() == nil {
 		t.Fatal("polling did not continue after the subscription failed")
+	}
+}
+
+func TestClosedWatchFallsBackToFastPolling(t *testing.T) {
+	changes := make(chan struct{})
+	close(changes)
+
+	message := waitForChangeCmd(changes)()
+	if message == nil {
+		t.Fatal("closed watch returned no message")
+	}
+
+	updated, cmd := (model{watching: true, changes: changes}).Update(message)
+	if updated.(model).watching {
+		t.Fatal("model reports watching after the channel closed")
+	}
+	if cmd == nil {
+		t.Fatal("polling did not restart after the watch channel closed")
 	}
 }
 
