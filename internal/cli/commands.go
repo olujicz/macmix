@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/olujicz/macmix/internal/audio"
 )
@@ -20,7 +19,7 @@ func (r *runner) outputs() ([]audio.Device, error) {
 	outputs := make([]audio.Device, 0, len(devices))
 	for _, device := range devices {
 		if device.IsAlive && device.Output != nil {
-			device.Name = printable(device.Name)
+			device.Name = audio.PrintableName(device.Name)
 			outputs = append(outputs, device)
 		}
 	}
@@ -28,20 +27,6 @@ func (r *runner) outputs() ([]audio.Device, error) {
 		return nil, fmt.Errorf("no audio outputs found")
 	}
 	return outputs, nil
-}
-
-// printable drops control and invisible format characters from a device name.
-// Bluetooth names are chosen by whoever owns the device: an ESC or newline in
-// one would reach the terminal as an escape sequence or split --names output,
-// and a bidi override or line separator could make it display as another name.
-// Every name is cleaned here, so lists, reports, and errors all see the result.
-func printable(name string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return -1
-		}
-		return r
-	}, name)
 }
 
 // target is the output a command acts on: the --device match, or else the

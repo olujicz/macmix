@@ -194,6 +194,9 @@ func visibleOutputs(devices []audio.Device) []audio.Device {
 	outputs := make([]audio.Device, 0, len(devices))
 	for _, device := range devices {
 		if device.IsAlive && device.Output != nil {
+			// Clean the name once here so the columns, header, and status
+			// notices never print a device's escape sequences.
+			device.Name = audio.PrintableName(device.Name)
 			outputs = append(outputs, device)
 		}
 	}

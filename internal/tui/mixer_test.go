@@ -138,6 +138,29 @@ func TestHeaderShowsLiveOutputCount(t *testing.T) {
 	}
 }
 
+// A Bluetooth name is chosen by whoever owns the device, so the mixer must
+// never pass its escape sequences or invisible characters to the terminal.
+func TestViewStripsEscapesFromDeviceNames(t *testing.T) {
+	volume := 0.5
+	rlo := string(rune(0x202e))
+	lineSep := string(rune(0x2028))
+	m := model{width: 100, height: 30}
+	m.setDevices([]audio.Device{{
+		UID: "evil", Name: "Evil\x1b]0;pwned\x07\nPods" + rlo + lineSep, IsAlive: true, IsDefaultOutput: true,
+		Output: &audio.OutputState{Volume: &volume},
+	}})
+
+	view := m.View().Content
+	for _, bad := range []string{"\x1b]", "\x07", rlo, lineSep, "Evil\n"} {
+		if strings.Contains(view, bad) {
+			t.Fatalf("view contains %q from a device name: %q", bad, view)
+		}
+	}
+	if !strings.Contains(ansi.Strip(view), "Evil]0;pwnedPods") {
+		t.Fatalf("view lost the cleaned name: %q", ansi.Strip(view))
+	}
+}
+
 func TestViewShowsFocusedOutputSummary(t *testing.T) {
 	volume := 0.72
 	muted := true
