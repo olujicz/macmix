@@ -251,7 +251,7 @@ func (r *runner) changeVolume(next func(current int) int) error {
 	device.Output.Volume = &volume
 
 	if muted, ok := mutedOf(device); ok && muted && level > current {
-		if err := r.backend.ToggleMute(r.ctx, device.UID); err != nil {
+		if err := r.backend.SetMute(r.ctx, device.UID, false); err != nil {
 			return fmt.Errorf("could not unmute %s: %w", device.Name, err)
 		}
 		unmuted := false
@@ -276,8 +276,9 @@ func (r *runner) mute(args []string) error   { return r.setMute("mute", args, mu
 func (r *runner) unmute(args []string) error { return r.setMute("unmute", args, muteOff) }
 func (r *runner) toggle(args []string) error { return r.setMute("toggle", args, muteToggle) }
 
-// setMute only writes when the state has to change, so "macmix mute" on a
-// muted output leaves it muted instead of toggling it back on.
+// setMute writes the wanted state, never a toggle, so "macmix mute" leaves
+// the output muted even if its state changed after it was read. It skips the
+// write when the output is already in the wanted state.
 func (r *runner) setMute(name string, args []string, change muteChange) error {
 	if err := noArgs(name, args); err != nil {
 		return err
@@ -292,7 +293,7 @@ func (r *runner) setMute(name string, args []string, change muteChange) error {
 	}
 	want := change == muteOn || (change == muteToggle && !muted)
 	if want != muted {
-		if err := r.backend.ToggleMute(r.ctx, device.UID); err != nil {
+		if err := r.backend.SetMute(r.ctx, device.UID, want); err != nil {
 			return fmt.Errorf("could not %s %s: %w", name, device.Name, err)
 		}
 		device.Output.Muted = &want

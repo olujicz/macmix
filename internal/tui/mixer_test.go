@@ -106,8 +106,8 @@ func TestToggleFocusedMuteUsesSelectedOutput(t *testing.T) {
 		t.Fatalf("toggleMuteAt() result = %#v, want successful action", result)
 	}
 
-	if fake.muteUID != "focused-output" {
-		t.Fatalf("ToggleMute() UID = %q, want focused-output", fake.muteUID)
+	if fake.muteUID != "focused-output" || !fake.mutedTo {
+		t.Fatalf("SetMute() = %q, %t, want focused-output muted", fake.muteUID, fake.mutedTo)
 	}
 }
 
@@ -282,7 +282,7 @@ func TestFocusMovesWhileBackendCallIsInFlight(t *testing.T) {
 
 func TestOptimisticMuteTogglesImmediatelyAndRestoresOnError(t *testing.T) {
 	m := model{
-		client:  &fakeBackend{toggleMuteErr: errors.New("busy")},
+		client:  &fakeBackend{setMuteErr: errors.New("busy")},
 		devices: []audio.Device{output("speakers", withName("Speakers"), vol(0.5), withMute(false))},
 	}
 
@@ -296,7 +296,7 @@ func TestOptimisticMuteTogglesImmediatelyAndRestoresOnError(t *testing.T) {
 
 	m, _ = update(t, m, cmd())
 	if *m.devices[0].Output.Muted {
-		t.Fatal("muted = true after failed ToggleMute, want restored false")
+		t.Fatal("muted = true after failed SetMute, want restored false")
 	}
 }
 
@@ -545,7 +545,7 @@ func TestMuteAndSwitchQueueBehindAnInFlightVolumeWrite(t *testing.T) {
 	}
 	cmd()
 	if fake.muteUID != "speakers" {
-		t.Fatalf("ToggleMute() UID = %q, want speakers (focused when m was pressed)", fake.muteUID)
+		t.Fatalf("SetMute() UID = %q, want speakers (focused when m was pressed)", fake.muteUID)
 	}
 	if fake.setDefaultUID != "" {
 		t.Fatal("switch ran before the mute finished")

@@ -39,7 +39,7 @@ func TestCoreAudioMutationsRejectUnknownUIDWithoutChangingAudio(t *testing.T) {
 			return backend.SetVolume(ctx, "macmix-invalid-device", 50)
 		},
 		"mute": func(ctx context.Context) error {
-			return backend.ToggleMute(ctx, "macmix-invalid-device")
+			return backend.SetMute(ctx, "macmix-invalid-device", true)
 		},
 		"default": func(ctx context.Context) error {
 			return backend.SetDefaultOutput(ctx, "macmix-invalid-device")
@@ -85,8 +85,8 @@ func TestCoreAudioMethodsHonorCanceledContext(t *testing.T) {
 	if err := backend.SetVolume(ctx, "unused", 50); !errors.Is(err, context.Canceled) {
 		t.Fatalf("SetVolume(canceled) error = %v, want context.Canceled", err)
 	}
-	if err := backend.ToggleMute(ctx, "unused"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ToggleMute(canceled) error = %v, want context.Canceled", err)
+	if err := backend.SetMute(ctx, "unused", true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetMute(canceled) error = %v, want context.Canceled", err)
 	}
 	if err := backend.SetDefaultOutput(ctx, "unused"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("SetDefaultOutput(canceled) error = %v, want context.Canceled", err)

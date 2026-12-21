@@ -905,9 +905,11 @@ func (m *model) toggleMuteAt(index int) tea.Cmd {
 	m.loading = true
 	m.busyUID = device.UID
 	m.clearStatus()
-	uid, client := device.UID, m.client
+	// Write the state the user now sees rather than toggling, so a mute that
+	// changed elsewhere since the last refresh cannot flip it the wrong way.
+	uid, client, muted := device.UID, m.client, !previous
 	return actionCmd(func(ctx context.Context) error {
-		return client.ToggleMute(ctx, uid)
+		return client.SetMute(ctx, uid, muted)
 	}, "", nil)
 }
 

@@ -19,11 +19,12 @@ type fakeBackend struct {
 	setVolumeUID  string
 	setVolume     int
 	muteUID       string
+	mutedTo       bool
 	writes        []volumeRequest
 
 	setDefaultErr error
 	setVolumeErr  error
-	toggleMuteErr error
+	setMuteErr    error
 }
 
 func (f *fakeBackend) List(context.Context) ([]audio.Device, error) { return nil, nil }
@@ -40,9 +41,10 @@ func (f *fakeBackend) SetVolume(_ context.Context, uid string, percent int) erro
 	return f.setVolumeErr
 }
 
-func (f *fakeBackend) ToggleMute(_ context.Context, uid string) error {
+func (f *fakeBackend) SetMute(_ context.Context, uid string, muted bool) error {
 	f.muteUID = uid
-	return f.toggleMuteErr
+	f.mutedTo = muted
+	return f.setMuteErr
 }
 
 // watchingBackend is a fakeBackend that also implements the optional

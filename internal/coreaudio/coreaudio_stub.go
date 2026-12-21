@@ -28,6 +28,6 @@ func (unavailableBackend) SetVolume(context.Context, string, int) error {
 	return errCoreAudioUnavailable
 }
 
-func (unavailableBackend) ToggleMute(context.Context, string) error {
+func (unavailableBackend) SetMute(context.Context, string, bool) error {
 	return errCoreAudioUnavailable
 }

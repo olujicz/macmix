@@ -12,7 +12,10 @@ type Backend interface {
 	List(context.Context) ([]Device, error)
 	SetDefaultOutput(context.Context, string) error
 	SetVolume(context.Context, string, int) error
-	ToggleMute(context.Context, string) error
+	// SetMute mutes or unmutes an output. It takes the wanted state rather
+	// than toggling, so a mute pressed while the state changes elsewhere can
+	// never land as an unmute.
+	SetMute(ctx context.Context, uid string, muted bool) error
 }
 
 // Watcher is an optional Backend capability. A backend that

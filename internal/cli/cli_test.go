@@ -17,11 +17,17 @@ type fakeBackend struct {
 	listErr error
 	setErr  error
 	calls   []string
+	// afterList, when set, runs after List has handed out its copies, to
+	// change the audio state behind a command's back.
+	afterList func(*fakeBackend)
 }
 
 func (f *fakeBackend) List(context.Context) ([]audio.Device, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
+	}
+	if f.afterList != nil {
+		defer f.afterList(f)
 	}
 	// Hand out copies so a command's local edits cannot leak back.
 	out := make([]audio.Device, len(f.devices))
@@ -60,11 +66,9 @@ func (f *fakeBackend) SetVolume(_ context.Context, uid string, percent int) erro
 	return nil
 }
 
-func (f *fakeBackend) ToggleMute(_ context.Context, uid string) error {
-	f.calls = append(f.calls, "togglemute "+uid)
-	d := f.find(uid)
-	m := !*d.Output.Muted
-	d.Output.Muted = &m
+func (f *fakeBackend) SetMute(_ context.Context, uid string, muted bool) error {
+	f.calls = append(f.calls, "mute "+uid+" "+strconv.FormatBool(muted))
+	f.find(uid).Output.Muted = &muted
 	return nil
 }
 
@@ -176,6 +180,34 @@ func TestMuteIsIdempotent(t *testing.T) {
 	run(t, f, "toggle")
 	if !mutedOfUID(f, "mbp") {
 		t.Fatal("toggle did not mute")
+	}
+}
+
+func TestMuteWritesTheWantedStateWhenItChangedAfterTheRead(t *testing.T) {
+	// Another app flips mute between the command's read and its write. A
+	// toggle would then undo what was asked; writing the wanted state cannot.
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{command: "mute", want: true},
+		{command: "unmute", want: false},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			f := newFake()
+			listed := !tc.want
+			f.find("mbp").Output.Muted = &listed
+			f.afterList = func(f *fakeBackend) {
+				flipped := tc.want
+				f.find("mbp").Output.Muted = &flipped
+			}
+			if code, _, stderr := run(t, f, tc.command); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if got := mutedOfUID(f, "mbp"); got != tc.want {
+				t.Fatalf("muted = %t after %s, want %t", got, tc.command, tc.want)
+			}
+		})
 	}
 }
 

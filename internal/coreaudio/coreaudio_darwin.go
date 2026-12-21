@@ -612,7 +612,9 @@ int macmix_set_volume(
 		"device '%s' does not expose writable software volume", uid);
 }
 
-int macmix_toggle_mute(const char *uid, char **error_message) {
+// macmix_set_mute writes the wanted mute state. It writes the main element
+// when that is settable, and otherwise every settable channel.
+int macmix_set_mute(const char *uid, int muted, char **error_message) {
 	AudioDeviceID device = kAudioObjectUnknown;
 	int status = macmix_find_device(uid, &device, error_message);
 	if (status != 0) {
@@ -628,36 +630,14 @@ int macmix_toggle_mute(const char *uid, char **error_message) {
 		kAudioDevicePropertyMute,
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
-	UInt32 current = 0;
-	bool found_readable = false;
+	UInt32 value = muted ? 1 : 0;
 
-	for (UInt32 element = 0; element <= (UInt32)channels; element++) {
-		address.mElement = element;
-		if (!macmix_has_property(device, address)) {
-			continue;
-		}
-		UInt32 data_size = sizeof(current);
-		os_status = AudioObjectGetPropertyData(
-			device, &address, 0, NULL, &data_size, &current);
-		if (os_status != noErr) {
-			return macmix_set_status_error(error_message, "read mute", os_status);
-		}
-		found_readable = true;
-		current = current == 0 ? 1 : 0;
-		break;
-	}
-	if (!found_readable) {
-		return macmix_set_error(error_message,
-			"device '%s' does not expose readable mute", uid);
-	}
-
-	address.mElement = kAudioObjectPropertyElementMain;
 	if (macmix_has_property(device, address) &&
 			macmix_is_settable(device, address)) {
 		os_status = AudioObjectSetPropertyData(
-			device, &address, 0, NULL, sizeof(current), &current);
+			device, &address, 0, NULL, sizeof(value), &value);
 		if (os_status != noErr) {
-			return macmix_set_status_error(error_message, "toggle mute", os_status);
+			return macmix_set_status_error(error_message, "set mute", os_status);
 		}
 		return 0;
 	}
@@ -670,9 +650,9 @@ int macmix_toggle_mute(const char *uid, char **error_message) {
 			continue;
 		}
 		os_status = AudioObjectSetPropertyData(
-			device, &address, 0, NULL, sizeof(current), &current);
+			device, &address, 0, NULL, sizeof(value), &value);
 		if (os_status != noErr) {
-			return macmix_set_status_error(error_message, "toggle mute", os_status);
+			return macmix_set_status_error(error_message, "set mute", os_status);
 		}
 		found_writable = true;
 	}
@@ -975,8 +955,12 @@ func (coreAudioBackend) SetVolume(ctx context.Context, uid string, percent int) 
 	})
 }
 
-func (coreAudioBackend) ToggleMute(ctx context.Context, uid string) error {
-	return mutateDevice(ctx, "toggle mute", uid, func(uid *C.char, message **C.char) C.int {
-		return C.macmix_toggle_mute(uid, message)
+func (coreAudioBackend) SetMute(ctx context.Context, uid string, muted bool) error {
+	value := C.int(0)
+	if muted {
+		value = 1
+	}
+	return mutateDevice(ctx, "set mute", uid, func(uid *C.char, message **C.char) C.int {
+		return C.macmix_set_mute(uid, value, message)
 	})
 }
