@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/compat"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/olujicz/macmix/internal/audio"
 )
@@ -852,7 +853,7 @@ func TestColumnWidthShrinksForNarrowTerminal(t *testing.T) {
 func TestNarrowTerminalShowsFocusedOutputInsteadOfOverflowingColumns(t *testing.T) {
 	volume := 0.5
 	m := model{
-		width: 40,
+		width: 28,
 		devices: []audio.Device{
 			{Output: &audio.OutputState{Volume: &volume}},
 			{Output: &audio.OutputState{Volume: &volume}},
@@ -998,6 +999,7 @@ type fakeBackend struct {
 	setVolumeUID  string
 	setVolume     int
 	muteUID       string
+	toggleMuteErr error
 }
 
 func (f *fakeBackend) List(context.Context) ([]audio.Device, error) { return nil, nil }
@@ -1015,7 +1017,7 @@ func (f *fakeBackend) SetVolume(_ context.Context, uid string, percent int) erro
 
 func (f *fakeBackend) ToggleMute(_ context.Context, uid string) error {
 	f.muteUID = uid
-	return nil
+	return f.toggleMuteErr
 }
 
 type failingVolumeBackend struct {
@@ -1713,5 +1715,375 @@ func TestMinimalViewShowsError(t *testing.T) {
 	}
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "set volume failed") {
 		t.Fatalf("minimal view hides the error:\n%s", view)
+	}
+}
+
+func TestViewVerticallyCentersStageAndPinsFooterToBottom(t *testing.T) {
+	volume := 0.5
+	muted := false
+	m := model{
+		width:  100,
+		height: 36,
+		devices: []audio.Device{{
+			UID:             "speakers",
+			Name:            "MacBook Pro Speakers",
+			IsDefaultOutput: true,
+			Output:          &audio.OutputState{Channels: 2, Volume: &volume, Muted: &muted},
+		}},
+	}
+
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if len(lines) != m.height {
+		t.Fatalf("view height = %d, want exact viewport height %d", len(lines), m.height)
+	}
+	if !strings.Contains(lines[0], "MACMIX") {
+		t.Fatalf("top row = %q, want header pinned to top", lines[0])
+	}
+	if !strings.Contains(lines[len(lines)-1], "volume") {
+		t.Fatalf("bottom row = %q, want footer pinned to bottom", lines[len(lines)-1])
+	}
+	if !strings.Contains(lines[len(lines)-2], "─") {
+		t.Fatalf("row above footer = %q, want bottom divider", lines[len(lines)-2])
+	}
+	columnsTop, ok := m.columnsTopRow()
+	if !ok || columnsTop <= 4 {
+		t.Fatalf("columnsTopRow() = (%d, %t), want vertically centered offset > 4", columnsTop, ok)
+	}
+	if !strings.Contains(lines[columnsTop], "MacBook Pro Speakers") {
+		t.Fatalf("row %d = %q, want column title at columnsTopRow()", columnsTop, lines[columnsTop])
+	}
+}
+
+func TestHorizontalSlidingWindowShowsVisibleOutputsAndIndicators(t *testing.T) {
+	volume := 0.5
+	devices := make([]audio.Device, 5)
+	for i := range devices {
+		devices[i] = audio.Device{
+			UID:    fmt.Sprintf("out-%d", i+1),
+			Name:   fmt.Sprintf("Output %d", i+1),
+			Output: &audio.OutputState{Volume: &volume},
+		}
+	}
+	m := model{width: 50, height: 24, devices: devices}
+
+	if m.terminalTooNarrow() {
+		t.Fatal("terminalTooNarrow() = true at width 50, want multi-column sliding window")
+	}
+	if !m.isWindowed() {
+		t.Fatal("isWindowed() = false, want true when 5 outputs exceed width 50")
+	}
+	indicator := ansi.Strip(m.renderWindowIndicator())
+	if !strings.Contains(indicator, "Outputs 1–3 of 5") || !strings.Contains(indicator, "2 ›") {
+		t.Fatalf("initial window indicator = %q, want Outputs 1–3 of 5 and 2 ›", indicator)
+	}
+
+	m.selected = 4
+	m.syncWindowStart()
+	indicator = ansi.Strip(m.renderWindowIndicator())
+	if !strings.Contains(indicator, "‹ 2") || !strings.Contains(indicator, "Outputs 3–5 of 5") {
+		t.Fatalf("shifted window indicator = %q, want ‹ 2 and Outputs 3–5 of 5", indicator)
+	}
+}
+
+func TestMouseClickOnFocusedBarSetsVolumeAndDragScrubs(t *testing.T) {
+	fake := &fakeBackend{}
+	volume := 0.5
+	m := model{
+		client:   fake,
+		width:    80,
+		height:   30,
+		selected: 0,
+		devices: []audio.Device{
+			{UID: "a", Name: "Speakers", Output: &audio.OutputState{Volume: &volume}},
+			{UID: "b", Name: "Headphones", Output: &audio.OutputState{Volume: &volume}},
+		},
+	}
+
+	width := m.columnWidthFor(len(m.devices))
+	block := len(m.devices)*width + 2*(len(m.devices)-1)
+	left := (m.width - block) / 2
+	barTop, barRows, ok := m.barVerticalBounds()
+	if !ok {
+		t.Fatal("barVerticalBounds() = ok=false, want valid bounds")
+	}
+
+	// Clicking an unfocused column focuses it without changing volume.
+	updated, cmd := m.Update(tea.MouseClickMsg{X: left + width + 2 + width/2, Y: barTop, Button: tea.MouseLeft})
+	m = updated.(model)
+	if m.selected != 1 {
+		t.Fatalf("selected = %d, want 1 after clicking second column", m.selected)
+	}
+	if cmd != nil {
+		t.Fatal("clicking an unfocused column should not immediately change its volume")
+	}
+
+	// Clicking the top row of the now-focused column sets volume to 100%.
+	updated, cmd = m.Update(tea.MouseClickMsg{X: left + width + 2 + width/2, Y: barTop, Button: tea.MouseLeft})
+	m = updated.(model)
+	if cmd == nil {
+		t.Fatal("clicking focused bar top row did not issue a volume command")
+	}
+	cmd()
+	if fake.setVolume != 100 {
+		t.Fatalf("top-row click SetVolume() = %d, want 100", fake.setVolume)
+	}
+
+	// Dragging to the bottom row scrubs volume to 0%.
+	updated, _ = m.Update(tea.MouseMotionMsg{X: left + width + 2 + width/2, Y: barTop + barRows - 1, Button: tea.MouseLeft})
+	m = updated.(model)
+	if got := volumePercent(m.devices[1].Output.Volume); got != 0 {
+		t.Fatalf("dragged preview volume = %d%%, want 0%%", got)
+	}
+
+	// Releasing stops the drag so further motion does not move the level.
+	updated, _ = m.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft})
+	m = updated.(model)
+	updated, _ = m.Update(tea.MouseMotionMsg{X: left + width + 2 + width/2, Y: barTop, Button: tea.MouseLeft})
+	m = updated.(model)
+	if got := volumePercent(m.devices[1].Output.Volume); got != 0 {
+		t.Fatalf("post-release motion volume = %d%%, want unchanged 0%%", got)
+	}
+}
+
+func TestOptimisticMuteTogglesImmediatelyAndRestoresOnError(t *testing.T) {
+	fake := &fakeBackend{toggleMuteErr: errors.New("busy")}
+	volume := 0.5
+	muted := false
+	m := model{
+		client: fake,
+		devices: []audio.Device{{
+			UID:    "speakers",
+			Name:   "Speakers",
+			Output: &audio.OutputState{Volume: &volume, Muted: &muted},
+		}},
+	}
+
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+	m = updated.(model)
+	if cmd == nil {
+		t.Fatal("Space did not trigger mute toggle")
+	}
+	if !*m.devices[0].Output.Muted {
+		t.Fatal("muted = false immediately after toggle, want optimistic true")
+	}
+
+	updated, _ = m.Update(cmd())
+	m = updated.(model)
+	if *m.devices[0].Output.Muted {
+		t.Fatal("muted = true after failed ToggleMute, want restored false")
+	}
+}
+
+func TestSwitchOnAlreadyDefaultOutputShowsNoticeWithoutBackendCall(t *testing.T) {
+	fake := &fakeBackend{}
+	m := model{
+		client: fake,
+		devices: []audio.Device{{
+			UID:             "speakers",
+			Name:            "Speakers",
+			IsDefaultOutput: true,
+			Output:          &audio.OutputState{},
+		}},
+	}
+
+	cmd := m.switchFocusedOutput()
+	if fake.setDefaultUID != "" {
+		t.Fatalf("SetDefaultOutput() called with %q, want no backend call", fake.setDefaultUID)
+	}
+	if !strings.Contains(m.notice, "Already default: Speakers") {
+		t.Fatalf("notice = %q, want already-default notice", m.notice)
+	}
+	if cmd == nil {
+		t.Fatal("expected timed clear command for already-default notice")
+	}
+}
+
+func TestFocusDefaultKeyJumpsToDefaultOutput(t *testing.T) {
+	volume := 0.5
+	m := model{
+		selected: 0,
+		devices: []audio.Device{
+			{UID: "a", Name: "A", Output: &audio.OutputState{Volume: &volume}},
+			{UID: "b", Name: "B", IsDefaultOutput: true, Output: &audio.OutputState{Volume: &volume}},
+			{UID: "c", Name: "C", Output: &audio.OutputState{Volume: &volume}},
+		},
+	}
+
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "d", Code: 'd'})
+	if got := updated.(model).selected; got != 1 {
+		t.Fatalf("selected = %d, want 1 (default output)", got)
+	}
+}
+
+func TestShortHelpOverlayRetainsCoreShortcuts(t *testing.T) {
+	volume := 0.5
+	muted := false
+	m := model{
+		width:    60,
+		height:   13,
+		showHelp: true,
+		devices: []audio.Device{{
+			Name:   "Speakers",
+			Output: &audio.OutputState{Volume: &volume, Muted: &muted},
+		}},
+	}
+
+	help := ansi.Strip(m.renderHelp())
+	for _, want := range []string{"Keyboard shortcuts", "focus", "switch", "mute"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("short help overlay = %q, want %q", help, want)
+		}
+	}
+	if lines := strings.Split(m.View().Content, "\n"); len(lines) > m.height {
+		t.Fatalf("short help view height = %d, want at most %d", len(lines), m.height)
+	}
+}
+
+func TestFocusSummaryIncludesChannelCountWhenRoomy(t *testing.T) {
+	volume := 0.5
+	m := model{
+		width: 100,
+		devices: []audio.Device{{
+			Name:   "Speakers",
+			Output: &audio.OutputState{Channels: 2, Volume: &volume},
+		}},
+	}
+
+	summary := ansi.Strip(m.renderFocusSummary())
+	if !strings.Contains(summary, "2ch") {
+		t.Fatalf("focus summary = %q, want channel count 2ch", summary)
+	}
+}
+
+// Pressing mute or switch right after a volume key must not be lost while
+// the volume write is in flight; it runs once the write and refresh finish.
+func TestMuteAndSwitchQueueBehindAnInFlightVolumeWrite(t *testing.T) {
+	fake := &fakeBackend{}
+	volume, muted := 0.5, false
+	devices := func() []audio.Device {
+		return []audio.Device{
+			{UID: "speakers", Name: "Speakers", IsAlive: true, IsDefaultOutput: true,
+				Output: &audio.OutputState{Volume: &volume, Muted: &muted}},
+			{UID: "headphones", Name: "Headphones", IsAlive: true,
+				Output: &audio.OutputState{Volume: &volume, Muted: &muted}},
+		}
+	}
+	m := model{client: fake, devices: devices()}
+
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if cmd == nil {
+		t.Fatal("volume key did not start a write")
+	}
+	updated, cmd = updated.(model).Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if cmd != nil {
+		t.Fatal("mute started a second concurrent backend call")
+	}
+	updated, _ = updated.(model).Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	updated, cmd = updated.(model).Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil {
+		t.Fatal("switch started a second concurrent backend call")
+	}
+	pending := updated.(model)
+	if len(pending.actions) != 2 {
+		t.Fatalf("queued actions = %#v, want mute and switch", pending.actions)
+	}
+	if cmd := pending.backgroundRefresh(); cmd != nil {
+		t.Fatal("background refresh ran while actions were queued")
+	}
+
+	// The volume write completes, then its refresh lands.
+	next, _ := pending.Update(actionMsg{volume: &volumeRequest{uid: "speakers", percent: 55}})
+	next, cmd = next.(model).Update(devicesMsg{devices: devices()})
+	if cmd == nil {
+		t.Fatal("idle model did not run the queued mute")
+	}
+	cmd()
+	if fake.muteUID != "speakers" {
+		t.Fatalf("ToggleMute() UID = %q, want speakers (focused when m was pressed)", fake.muteUID)
+	}
+	if fake.setDefaultUID != "" {
+		t.Fatal("switch ran before the mute finished")
+	}
+
+	next, _ = next.(model).Update(actionMsg{})
+	_, cmd = next.(model).Update(devicesMsg{devices: devices()})
+	if cmd == nil {
+		t.Fatal("idle model did not run the queued switch")
+	}
+	cmd()
+	if fake.setDefaultUID != "headphones" {
+		t.Fatalf("SetDefaultOutput() UID = %q, want headphones", fake.setDefaultUID)
+	}
+}
+
+func TestRefreshQueuesWhileLoadingAndCollapses(t *testing.T) {
+	m := model{
+		client:  &fakeBackend{},
+		loading: true,
+		devices: []audio.Device{{UID: "speakers", IsAlive: true, Output: &audio.OutputState{}}},
+	}
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	updated, _ = updated.(model).Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if got := updated.(model).actions; len(got) != 1 || got[0].kind != actionRefresh {
+		t.Fatalf("queued actions = %#v, want one refresh", got)
+	}
+	next, cmd := updated.(model).Update(devicesMsg{devices: m.devices})
+	if cmd == nil || !next.(model).loading {
+		t.Fatal("queued refresh did not run once idle")
+	}
+}
+
+func TestFailedWriteDropsQueuedActionsAndKeepsTheError(t *testing.T) {
+	writeErr := errors.New("write failed")
+	m := model{
+		client:  &fakeBackend{},
+		loading: true,
+		actions: []queuedAction{{kind: actionSwitch, uid: "speakers"}},
+		devices: []audio.Device{{UID: "speakers", IsAlive: true, Output: &audio.OutputState{}}},
+	}
+	updated, _ := m.Update(actionMsg{err: writeErr})
+	if len(updated.(model).actions) != 0 {
+		t.Fatal("queued actions survived a failed write")
+	}
+	next, cmd := updated.(model).Update(devicesMsg{devices: m.devices, status: writeErr})
+	if cmd != nil || next.(model).err == nil {
+		t.Fatalf("after failed write: cmd=%v err=%v, want the error kept and nothing run", cmd != nil, next.(model).err)
+	}
+}
+
+func TestPlainColorProfileDrawsTrackAndHeavyFocusFrame(t *testing.T) {
+	volume := 0.3
+	device := audio.Device{Output: &audio.OutputState{Volume: &volume}}
+
+	colour := model{}
+	if strings.Contains(ansi.Strip(colour.renderBarCell(device, 1, false, false, columnWidth)), barPlainTrackGlyph) {
+		t.Fatal("colour terminal drew a plain-track glyph over the background track")
+	}
+
+	updated, _ := model{}.Update(tea.ColorProfileMsg{Profile: colorprofile.Ascii})
+	plain := updated.(model)
+	if !plain.plainColor {
+		t.Fatal("ASCII colour profile was not recorded")
+	}
+
+	empty := ansi.Strip(plain.renderBarCell(device, 1, false, false, columnWidth))
+	if !strings.Contains(empty, strings.Repeat(barPlainTrackGlyph, barWidth)) {
+		t.Fatalf("empty plain row = %q, want a visible track", empty)
+	}
+	if !strings.Contains(empty, "│") || strings.Contains(empty, "┃") {
+		t.Fatalf("unfocused plain row = %q, want a light frame", empty)
+	}
+	focusedTop := ansi.Strip(plain.renderBarCell(device, 0, true, false, columnWidth))
+	focusedMid := ansi.Strip(plain.renderBarCell(device, 1, true, false, columnWidth))
+	focusedBottom := ansi.Strip(plain.renderBarCell(device, barHeight-1, true, false, columnWidth))
+	if !strings.Contains(focusedTop, "┏") || !strings.Contains(focusedMid, "┃") || !strings.Contains(focusedBottom, "┛") {
+		t.Fatalf("focused plain frame = %q / %q / %q, want heavy edges", focusedTop, focusedMid, focusedBottom)
+	}
+
+	for _, profile := range []colorprofile.Profile{colorprofile.ANSI, colorprofile.TrueColor} {
+		updated, _ = plain.Update(tea.ColorProfileMsg{Profile: profile})
+		if updated.(model).plainColor {
+			t.Fatalf("profile %v still treated as colourless", profile)
+		}
 	}
 }

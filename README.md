@@ -64,8 +64,9 @@ Keyboard controls:
 - `0`–`9`: set volume to 0%–90%
 - `←` / `h` / `Shift+Tab`: focus the previous output
 - `→` / `l` / `Tab`: focus the next output
+- `d`: focus the current default output
 - `Enter`: make the focused output the default
-- `m`: mute or unmute the focused output
+- `m` / `Space`: mute or unmute the focused output
 - `r`: refresh devices
 - `?`: show help
 - `q` / `Ctrl+C`: quit
@@ -74,7 +75,8 @@ Keyboard controls:
 Mouse controls:
 
 - Mouse wheel up/down: adjust the focused output by 5%
-- Left-click a column: focus that output
+- Left-click an unfocused column: focus that output
+- Left-click or drag on the focused output's volume bar: set volume directly
 
 ## Behavior
 
@@ -85,7 +87,9 @@ updates include changes made through the menu bar or media keys, default-output
 switches, and devices being plugged in. A background refresh waits while an
 initial load, queued volume write, or other output action is pending, so it
 does not overwrite the optimistic preview. Volume changes are coalesced per
-output and focus remains responsive while a write is in flight.
+output and focus remains responsive while a write is in flight. Pressing `m`,
+`Enter`, or `r` during a write queues the action; it runs against the output
+that was focused when you pressed it, once the write finishes.
 
 On outputs with per-channel volume only, MacMix moves the loudest channel to
 the new level and scales the others with it, so a left/right balance set in
@@ -98,16 +102,21 @@ expose mute, the status shows `MUTE N/A`. Each unavailable action shows a
 warning instead of silently affecting another output.
 
 The layout adapts to narrow and short terminals. At supported widths, all
-outputs remain usable; narrower terminals use a focused-output view and compact
-summary, while a terminal below the minimum required width shows a resize
-prompt. Bar height adapts to available space, and the help/footer content
-wraps or reduces to essential bindings when needed. The selected output gets an
-accent frame and scale markers, fixed-level outputs are marked with `⊘`, and
-changing the default output shows a short confirmation. The header includes the
-live output count, and the focused output's level and state remain visible above
-the meters. Status messages use semantic markers as well as text, while the
-footer and help view show only controls available for the focused output. The
-mute action is labeled `mute` or `unmute` as appropriate.
+outputs remain usable: wider terminals expand column widths so long names stay
+readable and center the mixer stage vertically with a bottom-pinned footer,
+medium widths use a horizontal sliding window with overflow indicators, narrower
+terminals use a focused-output view and compact summary, while a terminal below
+the minimum required width shows a resize prompt. Bar height adapts to available
+space, and the help/footer content wraps or reduces to essential bindings when
+needed. The selected output gets an accent frame and dim scale markers,
+fixed-level outputs are marked with `⊘`, and changing the default output shows a
+short confirmation. The header includes the live output count, and the focused
+output's level, state, and channel count remain visible above the meters. Status
+messages use semantic markers as well as text, while the footer and help view
+show only controls available for the focused output. The mute action is labeled
+`mute` or `unmute` as appropriate. With `NO_COLOR` set or on a terminal
+without colour, empty bar tracks are drawn with `░` and the focused output gets
+a heavy frame, so nothing depends on colour alone.
 
 ## Architecture
 
