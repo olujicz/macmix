@@ -299,13 +299,15 @@ func TestStatusAndList(t *testing.T) {
 }
 
 func TestDeviceNamesCannotEscapeTheTerminal(t *testing.T) {
-	csi := string(rune(0x9b)) // the one-byte C1 form of ESC [
+	csi := string(rune(0x9b))       // the one-byte C1 form of ESC [
+	rlo := string(rune(0x202e))     // right-to-left override
+	lineSep := string(rune(0x2028)) // Unicode line separator
 	f := newFake()
-	f.devices[1].Name = "Evil\x1b]0;pwned\x07\nPods" + csi + "2J"
+	f.devices[1].Name = "Evil\x1b]0;pwned\x07\nPods" + csi + "2J" + rlo + lineSep
 	for _, args := range [][]string{{"list"}, {"list", "--names"}, {"status", "-d", "evil"}, {"use", "pro"}} {
 		_, stdout, stderr := run(t, f, args...)
 		for _, text := range []string{stdout, stderr} {
-			if strings.ContainsAny(text, "\x1b\x07"+csi) || strings.Contains(text, "Evil\n") {
+			if strings.ContainsAny(text, "\x1b\x07"+csi+rlo+lineSep) || strings.Contains(text, "Evil\n") {
 				t.Fatalf("%v leaked a control character: %q", args, text)
 			}
 		}

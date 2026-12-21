@@ -30,13 +30,14 @@ func (r *runner) outputs() ([]audio.Device, error) {
 	return outputs, nil
 }
 
-// printable drops control characters from a device name. Bluetooth names are
-// chosen by whoever owns the device, and an ESC or newline in one would
-// otherwise reach the terminal as an escape sequence or split --names output.
+// printable drops control and invisible format characters from a device name.
+// Bluetooth names are chosen by whoever owns the device: an ESC or newline in
+// one would reach the terminal as an escape sequence or split --names output,
+// and a bidi override or line separator could make it display as another name.
 // Every name is cleaned here, so lists, reports, and errors all see the result.
 func printable(name string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1
 		}
 		return r
