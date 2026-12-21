@@ -1,13 +1,15 @@
 package main
 
 import (
-	"flag"
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/olujicz/macmix/internal/cli"
 	"github.com/olujicz/macmix/internal/coreaudio"
 	"github.com/olujicz/macmix/internal/tui"
 )
@@ -16,19 +18,14 @@ import (
 var version = ""
 
 func main() {
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "usage: macmix [-version]")
-		fmt.Fprintln(flag.CommandLine.Output(), "\nMacMix is a terminal audio mixer for macOS. Press ? inside it for controls.")
-	}
-	flag.Parse()
-	if flag.NArg() > 0 {
-		flag.Usage()
-		os.Exit(2)
-	}
-	if *showVersion {
-		fmt.Println("macmix", resolveVersion())
-		return
+	// Any argument means a one-shot command such as "macmix up"; none opens
+	// the mixer.
+	if len(os.Args) > 1 {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		code := cli.Run(ctx, coreaudio.NewBackend(), os.Args[1:], os.Stdout, os.Stderr,
+			cli.Options{Version: resolveVersion()})
+		stop()
+		os.Exit(code)
 	}
 
 	// os.Exit skips deferred calls, so the run itself lives in a function

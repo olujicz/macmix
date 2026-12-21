@@ -13,7 +13,7 @@ MacMix needs macOS, Go 1.26 or later, and the Xcode Command Line Tools
 go install github.com/olujicz/macmix/cmd/macmix@latest
 ```
 
-Then run `macmix`, or `macmix -version` to print the installed version. Make
+Then run `macmix` to open the mixer, or `macmix --version` to print the installed version. Make
 sure `$(go env GOPATH)/bin` is on your `PATH`.
 
 ## Build from source
@@ -49,6 +49,51 @@ Audio tests are opt-in and can move the real output volume:
 
 ```sh
 MACMIX_LIVE_AUDIO=1 just test -run TestCoreAudioNotifiesOnExternalVolumeChange
+```
+
+## Commands
+
+Run `macmix` with no arguments to open the mixer. Add a command to change
+something and exit, which suits shell aliases, scripts, and hotkey tools:
+
+```sh
+macmix up                # louder by 5%
+macmix down 10           # quieter by 10%
+macmix volume            # print the level, for example 35
+macmix volume 40         # set 40%
+macmix volume +10        # or -10
+macmix mute              # also unmute and toggle
+macmix status            # the output you are listening to
+macmix list              # every output; ● marks the default
+macmix use airpods       # switch the default output
+```
+
+Name an output by its number from `macmix list` or by any words from its
+name, so `macmix use airpods`, `macmix use pro speak`, and `macmix use 2`
+all work. A name that fits more than one output asks you to be more specific.
+
+Commands act on the default output. Add `-d` (`--device`) to change
+another output without switching to it:
+
+```sh
+macmix volume 30 -d tv
+```
+
+Turning the volume up also unmutes, like the volume keys on a Mac keyboard.
+`mute` and `unmute` set the state rather than flip it, so running one twice
+is safe. Short aliases: `st`, `ls`, `vol`, `switch`.
+
+Other flags: `-j` (`--json`) prints JSON for scripts, `-q` (`--quiet`)
+prints nothing when the command works, and `macmix help` lists everything.
+A mistake in the command line exits with status 2; a Core Audio failure exits
+with 1.
+
+Tab completion, including live output names:
+
+```sh
+macmix completion fish > ~/.config/fish/completions/macmix.fish
+echo 'source <(macmix completion zsh)' >> ~/.zshrc
+echo 'source <(macmix completion bash)' >> ~/.bashrc
 ```
 
 ## Controls
@@ -120,7 +165,8 @@ a heavy frame, so nothing depends on colour alone.
 
 ## Architecture
 
-- `cmd/macmix`: application entry point and program setup.
+- `cmd/macmix`: application entry point; opens the mixer or runs a command.
+- `internal/cli`: one-shot commands such as `macmix up` and `macmix use`.
 - `internal/audio`: backend-neutral device types and audio interfaces.
 - `internal/coreaudio`: native Darwin/Core Audio backend and unsupported-platform
   fallback.
