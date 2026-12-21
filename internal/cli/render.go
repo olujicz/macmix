@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -77,7 +78,7 @@ func (r *runner) printList(outputs []audio.Device) {
 	for _, device := range outputs {
 		nameWidth = max(nameWidth, lipgloss.Width(device.Name))
 	}
-	indexWidth := len(fmt.Sprint(len(outputs)))
+	indexWidth := len(strconv.Itoa(len(outputs)))
 	for i, device := range outputs {
 		marker := " "
 		if device.IsDefaultOutput {

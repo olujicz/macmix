@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -179,10 +180,8 @@ var commands = []command{
 func lookupCommand(name string) (command, bool) {
 	name = strings.ToLower(name)
 	for _, cmd := range commands {
-		for _, candidate := range cmd.names {
-			if candidate == name {
-				return cmd, true
-			}
+		if slices.Contains(cmd.names, name) {
+			return cmd, true
 		}
 	}
 	return command{}, false

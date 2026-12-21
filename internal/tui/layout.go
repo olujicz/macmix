@@ -13,8 +13,20 @@ import (
 	"github.com/olujicz/macmix/internal/audio"
 )
 
+// minimalViewHeight is the shortest terminal that gets the full layout;
+// anything shorter gets the minimal view.
+const minimalViewHeight = 8
+
+// columnLabelRows is how many rows a mixer column adds to its bar: the name
+// above it, and the volume, role, and state rows below.
+const columnLabelRows = 4
+
+func (m model) minimalView() bool {
+	return m.height > 0 && m.height < minimalViewHeight
+}
+
 func (m model) View() tea.View {
-	if m.height > 0 && m.height < 8 {
+	if m.minimalView() {
 		if m.showHelp {
 			return m.renderMinimalHelpView()
 		}
@@ -118,7 +130,7 @@ func (m model) renderView(content string) tea.View {
 }
 
 func (m model) appendBoundedLines(lines *[]string, content string) {
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		if m.height > 0 && len(*lines) >= m.height {
 			return
 		}
@@ -170,15 +182,16 @@ func (m model) renderMinimalView() tea.View {
 	}
 
 	if m.height >= 3 {
-		if len(m.devices) > 0 {
+		switch {
+		case len(m.devices) > 0:
 			compact := strings.Split(centerBlock(m.renderCompactTerminal(), m.width), "\n")
 			if m.height >= 5 {
 				m.appendBoundedLines(&lines, compact[0])
 			}
 			m.appendBoundedLines(&lines, compact[len(compact)-1])
-		} else if m.loading {
+		case m.loading:
 			m.appendBoundedLines(&lines, "Loading audio devices…")
-		} else {
+		default:
 			m.appendBoundedLines(&lines, "No live output devices found.")
 		}
 	}
@@ -202,19 +215,21 @@ func (m model) renderMinimalHelpView() tea.View {
 		lines = append(lines, mutedStyle.Render(centerBlock(content, m.width)))
 	}
 
-	add("? close help · q quit")
+	add(k.Help.Help().Key + " close help · " + k.Quit.Help().Key + " quit")
 	if m.height >= 2 {
 		add(strings.Repeat("─", max(m.width, 1)))
 	}
 	if m.height >= 3 {
-		actions := []string{"←→ focus", "Enter switch"}
+		// Arrow pairs use short labels here; single keys come from the key
+		// map so they cannot drift from the bindings.
+		actions := []string{"←→ focus", k.Switch.Help().Key + " switch"}
 		if k.VolumeUp.Enabled() {
 			actions = append([]string{"↑↓ volume"}, actions...)
 		}
 		add(strings.Join(actions, " · "))
 	}
 	if m.height >= 4 {
-		actions := []string{"r refresh", "Esc close"}
+		actions := []string{k.Refresh.Help().Key + " refresh", k.Escape.Help().Key + " close"}
 		if k.Mute.Enabled() {
 			actions = append([]string{k.Mute.Help().Key + " " + k.Mute.Help().Desc}, actions...)
 		}
@@ -269,11 +284,10 @@ func (m model) renderFocusSummary() string {
 		return mutedStyle.Render("No focused output")
 	}
 
-	percent := "n/a"
+	percent := percentLabel(device)
 	state := "FIXED"
 	stateStyle := barFixedStyle
 	if device.Output != nil && device.Output.Volume != nil {
-		percent = fmt.Sprintf("%d%%", volumePercent(device.Output.Volume))
 		state = "READY"
 		stateStyle = defaultStyle
 		if device.Output.Muted == nil {
@@ -339,14 +353,14 @@ func (m model) renderHelp() string {
 	// terminal, keep the overlay useful and bounded instead of letting the
 	// full keymap push the footer below the viewport.
 	if m.height > 0 && m.height < 16 {
+		k := m.activeKeyMap()
 		if m.height <= 10 || (m.width > 0 && m.width < 12) {
-			content := "? close · q quit"
+			content := k.Help.Help().Key + " close · " + k.Quit.Help().Key + " quit"
 			if m.width > 0 {
 				content = truncate(content, m.width)
 			}
 			return mutedStyle.Render(content)
 		}
-		k := m.activeKeyMap()
 		innerWidth := m.width - helpStyle.GetHorizontalFrameSize()
 		lines := []string{titleStyle.Render("Keyboard shortcuts")}
 		if k.VolumeUp.Enabled() {
@@ -355,10 +369,10 @@ func (m model) renderHelp() string {
 				keyStyle.Render("0–9")+" "+mutedStyle.Render("set"))
 		}
 		lines = append(lines, keyStyle.Render("←→/hl")+" "+mutedStyle.Render("focus  ")+
-			keyStyle.Render("d")+" "+mutedStyle.Render("default  ")+
-			keyStyle.Render("Enter")+" "+mutedStyle.Render("switch"))
-		third := keyStyle.Render("r") + " " + mutedStyle.Render("refresh  ") +
-			keyStyle.Render("?/Esc") + " " + mutedStyle.Render("close")
+			keyStyle.Render(k.FocusDefault.Help().Key)+" "+mutedStyle.Render("default  ")+
+			keyStyle.Render(k.Switch.Help().Key)+" "+mutedStyle.Render("switch"))
+		third := keyStyle.Render(k.Refresh.Help().Key) + " " + mutedStyle.Render("refresh  ") +
+			keyStyle.Render(k.Help.Help().Key+"/"+k.Escape.Help().Key) + " " + mutedStyle.Render("close")
 		if k.Mute.Enabled() {
 			third = keyStyle.Render("m/Space") + " " + mutedStyle.Render(k.Mute.Help().Desc+"  ") + third
 		}
@@ -424,12 +438,9 @@ func (m model) renderHelpFooter() string {
 	return keyStyle.Render(content)
 }
 
-func (m model) minimumWidthFor(deviceCount int) int {
-	if deviceCount <= 0 {
-		return 0
-	}
-	return deviceCount*(barWidth+4) + 2*(deviceCount-1)
-}
+// minColumnWidth is the narrowest mixer column, a bar with its frame and
+// padding, and so the narrowest terminal the mixer fits.
+const minColumnWidth = barWidth + 4
 
 func (m model) maxVisibleColumns() int {
 	if len(m.devices) == 0 {
@@ -438,11 +449,10 @@ func (m model) maxVisibleColumns() int {
 	if m.width <= 0 {
 		return len(m.devices)
 	}
-	minColumn := barWidth + 4
-	if m.width < minColumn {
+	if m.width < minColumnWidth {
 		return 0
 	}
-	return min(len(m.devices), (m.width+2)/(minColumn+2))
+	return min(len(m.devices), (m.width+2)/(minColumnWidth+2))
 }
 
 func (m model) visibleRange() (start, end int) {
@@ -454,10 +464,7 @@ func (m model) visibleRange() (start, end int) {
 	if visible <= 0 || visible >= total {
 		return 0, total
 	}
-	start = m.windowStart
-	if m.selected < start {
-		start = m.selected
-	}
+	start = min(m.selected, m.windowStart)
 	if m.selected >= start+visible {
 		start = m.selected - visible + 1
 	}
@@ -508,9 +515,12 @@ func (m model) terminalTooNarrow() bool {
 }
 
 func (m model) minimumHeightFor(barRows int) int {
-	if barRows < minBarHeight {
-		barRows = minBarHeight
-	}
+	return m.chromeOverhead() + max(barRows, minBarHeight)
+}
+
+// chromeOverhead is every row of the full layout that is not a bar row. The
+// render and the mouse hit-testing both size bars from it, so they agree.
+func (m model) chromeOverhead() int {
 	overhead := 9 + m.footerLineCount()
 	if m.hasFocusSummary() {
 		overhead++
@@ -518,7 +528,7 @@ func (m model) minimumHeightFor(barRows int) int {
 	if m.isWindowed() {
 		overhead++
 	}
-	return overhead + barRows
+	return overhead
 }
 
 func (m model) footerLineCount() int {
@@ -537,14 +547,7 @@ func (m model) barHeightForLayout() int {
 	if m.height <= 0 {
 		return barHeight
 	}
-	overhead := 9 + m.footerLineCount()
-	if m.hasFocusSummary() {
-		overhead++
-	}
-	if m.isWindowed() {
-		overhead++
-	}
-	available := m.height - overhead
+	available := m.height - m.chromeOverhead()
 	if available < minBarHeight {
 		return minBarHeight
 	}
@@ -556,8 +559,8 @@ func (m model) hasFocusSummary() bool {
 }
 
 func (m model) renderNarrowTerminal() string {
-	if m.width > 0 && m.width < m.minimumWidthFor(1) {
-		message := fmt.Sprintf("Resize terminal — mixer needs %d columns", m.minimumWidthFor(1))
+	if m.width > 0 && m.width < minColumnWidth {
+		message := fmt.Sprintf("Resize terminal — mixer needs %d columns", minColumnWidth)
 		return mutedStyle.Render(truncate(message, m.width))
 	}
 
@@ -573,7 +576,7 @@ func (m model) renderNarrowTerminal() string {
 	position := fmt.Sprintf("Output %d/%d · ←/→ select", m.selected+1, len(m.devices))
 	return strings.Join([]string{
 		mutedStyle.Render(truncate(position, m.width)),
-		m.renderDeviceColumnsAtHeight([]audio.Device{device}, 0, columnWidth, barRows),
+		m.renderDeviceColumns([]audio.Device{device}, 0, columnWidth, barRows),
 	}, "\n")
 }
 
@@ -582,12 +585,7 @@ func (m model) renderCompactTerminal() string {
 	if !ok {
 		return mutedStyle.Render("No focused output")
 	}
-	percent := "n/a"
-	if device.Output != nil {
-		if value := volumePercent(device.Output.Volume); value >= 0 {
-			percent = fmt.Sprintf("%d%%", value)
-		}
-	}
+	percent := percentLabel(device)
 	position := fmt.Sprintf("Output %d/%d · ←/→", m.selected+1, len(m.devices))
 	name := deviceDisplayName(device)
 	summary := name + " · " + percent
@@ -607,7 +605,7 @@ func (m model) renderCompactTerminal() string {
 }
 
 func (m model) renderHeader() string {
-	if m.width > 0 && m.width < m.minimumWidthFor(1) {
+	if m.width > 0 && m.width < minColumnWidth {
 		return titleStyle.Render(truncate(" MACMIX  │  terminal too narrow", m.width))
 	}
 
@@ -617,10 +615,8 @@ func (m model) renderHeader() string {
 	mutedState := "mute n/a"
 	if ok {
 		name = deviceDisplayName(device)
+		percent = percentLabel(device)
 		if device.Output != nil {
-			if value := volumePercent(device.Output.Volume); value >= 0 {
-				percent = fmt.Sprintf("%d%%", value)
-			}
 			if device.Output.Muted != nil {
 				mutedState = "unmuted"
 				if *device.Output.Muted {
@@ -643,9 +639,10 @@ func (m model) renderHeader() string {
 		nameStyle = mutedStyle
 	}
 	stateStyle := mutedStyle
-	if mutedState == "unmuted" {
+	switch mutedState {
+	case "unmuted":
 		stateStyle = defaultStyle
-	} else if mutedState == "muted" {
+	case "muted":
 		stateStyle = mutedStatusStyle
 	}
 
@@ -690,17 +687,12 @@ func (m model) renderFooter() string {
 	}
 
 	compact := m.width < 30
-	items := m.contextualFooterItems(compact)
-	return wrapFooterItems(items, m.width)
+	return wrapFooterItems(footerItems(m.activeKeyMap(), compact), m.width)
 }
 
 func (m model) hasContextualFooter() bool {
 	device, ok := m.focusedOutput()
 	return ok && (!hasSoftwareVolume(device) || device.Output.Muted == nil)
-}
-
-func (m model) contextualFooterItems(compact bool) []footerItem {
-	return footerItems(m.activeKeyMap(), compact)
 }
 
 type footerItem struct {
@@ -736,8 +728,8 @@ func footerItems(k keyMap, compact bool) []footerItem {
 }
 
 func compactKeyLabel(label string) string {
-	if index := strings.IndexByte(label, ' '); index >= 0 {
-		return label[:index]
+	if before, _, ok := strings.Cut(label, " "); ok {
+		return before
 	}
 	return label
 }
@@ -814,14 +806,10 @@ func truncateDeviceName(value string, width int) string {
 func (m model) renderColumns() string {
 	start, end := m.visibleRange()
 	visible := m.devices[start:end]
-	return m.renderDeviceColumnsAtHeight(visible, m.selected-start, m.columnWidthFor(len(visible)), m.barHeightForLayout())
+	return m.renderDeviceColumns(visible, m.selected-start, m.columnWidthFor(len(visible)), m.barHeightForLayout())
 }
 
-func (m model) renderDeviceColumns(devices []audio.Device, selected, width int) string {
-	return m.renderDeviceColumnsAtHeight(devices, selected, width, barHeight)
-}
-
-func (m model) renderDeviceColumnsAtHeight(devices []audio.Device, selected, width, barRows int) string {
+func (m model) renderDeviceColumns(devices []audio.Device, selected, width, barRows int) string {
 	if barRows < 1 {
 		barRows = 1
 	}
@@ -843,7 +831,7 @@ func (m model) renderDeviceColumnsAtHeight(devices []audio.Device, selected, wid
 		cells := make([]string, 0, len(devices))
 		for index, device := range devices {
 			busy := m.busyUID != "" && device.UID == m.busyUID
-			cells = append(cells, m.renderBarCellAtHeight(device, row, index == selected, busy, width, barRows))
+			cells = append(cells, m.renderBarCell(device, row, index == selected, busy, width, barRows))
 		}
 		rows = append(rows, joinCells(cells))
 	}
@@ -852,13 +840,7 @@ func (m model) renderDeviceColumnsAtHeight(devices []audio.Device, selected, wid
 	roles := make([]string, 0, len(devices))
 	states := make([]string, 0, len(devices))
 	for index, device := range devices {
-		percent := "n/a"
-		if device.Output != nil {
-			if value := volumePercent(device.Output.Volume); value >= 0 {
-				percent = fmt.Sprintf("%d%%", value)
-			}
-		}
-		volume := centerForSlider(percent, width)
+		volume := centerForSlider(percentLabel(device), width)
 		if index == selected {
 			volume = focusStyle.Render(volume)
 		}
@@ -880,11 +862,7 @@ func (m model) columnWidthFor(deviceCount int) int {
 	}
 
 	available := (m.width - 2*(deviceCount-1)) / deviceCount
-	minimum := barWidth + 4
-	if available < minimum {
-		return minimum
-	}
-	return min(available, maxColumnWidth)
+	return max(minColumnWidth, min(available, maxColumnWidth))
 }
 
 type columnHit struct {
@@ -906,20 +884,16 @@ func (m model) columnsTopRow() (int, bool) {
 	if len(m.devices) == 0 || m.width <= 0 {
 		return 0, false
 	}
-	if m.height > 0 && m.height < 8 {
-		return 0, false
-	}
-	if m.compactLayout() {
+	if m.minimalView() || m.compactLayout() {
 		return 0, false
 	}
 
-	barRows := m.barHeightForLayout()
-	columnsHeight := barRows + 4
+	columnsHeight := m.barHeightForLayout() + columnLabelRows
 	topLines := 2
 	bottomLines := 2 + m.footerLineCount()
 
 	if m.terminalTooNarrow() {
-		if m.width < m.minimumWidthFor(1) {
+		if m.width < minColumnWidth {
 			return 0, false
 		}
 		stageLines := 1 + columnsHeight
@@ -953,7 +927,7 @@ func (m model) hitTestColumn(x, y int) (columnHit, bool) {
 	}
 
 	barRows := m.barHeightForLayout()
-	columnsHeight := barRows + 4
+	columnsHeight := barRows + columnLabelRows
 	if y < columnsTop || y >= columnsTop+columnsHeight {
 		return columnHit{}, false
 	}
@@ -994,15 +968,6 @@ func (m model) hitTestColumn(x, y int) (columnHit, bool) {
 		barRow:  barRow,
 		barRows: barRows,
 	}, true
-}
-
-// columnAtPoint maps a terminal cell to a mixer column.
-func (m model) columnAtPoint(x, y int) (int, bool) {
-	hit, ok := m.hitTestColumn(x, y)
-	if !ok {
-		return 0, false
-	}
-	return hit.index, true
 }
 
 func joinCells(cells []string) string {

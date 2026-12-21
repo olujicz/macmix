@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -16,15 +17,9 @@ func (r *runner) outputs() ([]audio.Device, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not read audio outputs: %w", err)
 	}
-	outputs := make([]audio.Device, 0, len(devices))
-	for _, device := range devices {
-		if device.IsAlive && device.Output != nil {
-			device.Name = audio.PrintableName(device.Name)
-			outputs = append(outputs, device)
-		}
-	}
+	outputs := audio.Outputs(devices)
 	if len(outputs) == 0 {
-		return nil, fmt.Errorf("no audio outputs found")
+		return nil, errors.New("no audio outputs found")
 	}
 	return outputs, nil
 }
@@ -44,7 +39,7 @@ func (r *runner) target() (audio.Device, error) {
 			return device, nil
 		}
 	}
-	return audio.Device{}, fmt.Errorf("no default output is set. Pick one with 'macmix use <output>'")
+	return audio.Device{}, errors.New("no default output is set. Pick one with 'macmix use <output>'")
 }
 
 // findOutput resolves what a person typed to one output. It accepts the
@@ -103,11 +98,10 @@ func normalize(s string) string {
 }
 
 func volumeOf(device audio.Device) (int, bool) {
-	if device.Output == nil || device.Output.Volume == nil {
+	if device.Output == nil {
 		return 0, false
 	}
-	percent := int(*device.Output.Volume*100 + 0.5)
-	return audio.ClampPercent(percent), true
+	return audio.Percent(device.Output.Volume)
 }
 
 func mutedOf(device audio.Device) (muted, ok bool) {

@@ -943,10 +943,17 @@ func takeCoreAudioError(operation string, message *C.char) error {
 	return fmt.Errorf("%s failed", operation)
 }
 
-func callCoreAudioMutation(operation string, call func(**C.char) C.int) error {
+// mutateDevice runs a Core Audio write against the output with the given UID.
+// It honors a canceled ctx before entering Core Audio, and frees the C string
+// and any error message on every path.
+func mutateDevice(ctx context.Context, operation, uid string, call func(uid *C.char, message **C.char) C.int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	uidPtr := C.CString(uid)
+	defer C.free(unsafe.Pointer(uidPtr))
 	var message *C.char
-	status := call(&message)
-	if status == 0 {
+	if call(uidPtr, &message) == 0 {
 		if message != nil {
 			C.macmix_free_error(message)
 		}
@@ -956,35 +963,20 @@ func callCoreAudioMutation(operation string, call func(**C.char) C.int) error {
 }
 
 func (coreAudioBackend) SetDefaultOutput(ctx context.Context, uid string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	uidPtr := C.CString(uid)
-	defer C.free(unsafe.Pointer(uidPtr))
-	return callCoreAudioMutation("set default output", func(message **C.char) C.int {
-		return C.macmix_set_default_output(uidPtr, message)
+	return mutateDevice(ctx, "set default output", uid, func(uid *C.char, message **C.char) C.int {
+		return C.macmix_set_default_output(uid, message)
 	})
 }
 
 func (coreAudioBackend) SetVolume(ctx context.Context, uid string, percent int) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	percent = audio.ClampPercent(percent)
-	uidPtr := C.CString(uid)
-	defer C.free(unsafe.Pointer(uidPtr))
-	return callCoreAudioMutation("set volume", func(message **C.char) C.int {
-		return C.macmix_set_volume(uidPtr, C.int(percent), message)
+	return mutateDevice(ctx, "set volume", uid, func(uid *C.char, message **C.char) C.int {
+		return C.macmix_set_volume(uid, C.int(percent), message)
 	})
 }
 
 func (coreAudioBackend) ToggleMute(ctx context.Context, uid string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	uidPtr := C.CString(uid)
-	defer C.free(unsafe.Pointer(uidPtr))
-	return callCoreAudioMutation("toggle mute", func(message **C.char) C.int {
-		return C.macmix_toggle_mute(uidPtr, message)
+	return mutateDevice(ctx, "toggle mute", uid, func(uid *C.char, message **C.char) C.int {
+		return C.macmix_toggle_mute(uid, message)
 	})
 }

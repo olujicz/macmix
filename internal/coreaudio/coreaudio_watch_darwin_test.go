@@ -124,15 +124,14 @@ func TestCoreAudioNotifiesOnExternalVolumeChange(t *testing.T) {
 	}
 	original := strings.TrimSpace(string(current))
 	setSystemVolume := func(value string) {
-		exec.Command("osascript", "-e", "set volume output volume "+value).Run()
+		_ = exec.Command("osascript", "-e", "set volume output volume "+value).Run()
 	}
 	defer setSystemVolume(original)
 
 	backend := NewBackend()
 	defer backend.(interface{ Close() error }).Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	changes, err := backend.(audio.Watcher).Watch(ctx)
 	if err != nil {
 		t.Skipf("Core Audio is unavailable on this host: %v", err)

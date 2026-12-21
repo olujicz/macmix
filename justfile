@@ -18,9 +18,21 @@ build:
 test *args:
     go test {{ args }} ./...
 
+# Run the test suite with the race detector, as CI does
+test-race *args:
+    go test -race {{ args }} ./...
+
 # Report suspicious constructs
 vet:
     go vet ./...
+
+# Run golangci-lint with .golangci.yml (version pinned in mise.toml)
+lint:
+    golangci-lint run ./...
+
+# Fail if go.mod or go.sum need tidying
+tidy-check:
+    go mod tidy -diff
 
 # Format every Go file in place
 fmt:
@@ -36,8 +48,8 @@ fmt-check:
         exit 1
     fi
 
-# Everything the project asks for before a handoff: fmt, vet, test
-check: fmt-check vet test
+# Everything CI checks: fmt, tidy, vet, lint, race tests
+check: fmt-check tidy-check vet lint test-race
 
 # Build and install macmix into ~/.local/bin
 install:

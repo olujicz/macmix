@@ -1,9 +1,10 @@
+// Package tui is MacMix's interactive Bubble Tea mixer. It reaches audio
+// hardware only through audio.Backend.
 package tui
 
 import (
 	"context"
-	"fmt"
-	"math"
+	"strconv"
 	"time"
 
 	"charm.land/bubbles/v2/help"
@@ -190,48 +191,45 @@ func (m *model) setNotice(message string, level statusLevel) {
 	m.level = level
 }
 
-func visibleOutputs(devices []audio.Device) []audio.Device {
-	outputs := make([]audio.Device, 0, len(devices))
-	for _, device := range devices {
-		if device.IsAlive && device.Output != nil {
-			// Clean the name once here so the columns, header, and status
-			// notices never print a device's escape sequences.
-			device.Name = audio.PrintableName(device.Name)
-			outputs = append(outputs, device)
-		}
-	}
-	return outputs
-}
-
+// volumePercent is a volume as a whole percentage, or -1 when there is none.
 func volumePercent(volume *float64) int {
-	if volume == nil {
+	percent, ok := audio.Percent(volume)
+	if !ok {
 		return -1
-	}
-	percent := int(math.Round(*volume * 100))
-	if percent < 0 {
-		return 0
-	}
-	if percent > 100 {
-		return 100
 	}
 	return percent
 }
 
-func adjustedVolume(current, delta int) int {
-	result := current + delta
-	if result < 0 {
-		return 0
+// percentLabel is the volume text shown for an output, such as "45%", or
+// "n/a" for a fixed-level output.
+func percentLabel(device audio.Device) string {
+	if device.Output != nil {
+		if percent, ok := audio.Percent(device.Output.Volume); ok {
+			return strconv.Itoa(percent) + "%"
+		}
 	}
-	if result > 100 {
-		return 100
-	}
-	return result
+	return "n/a"
+}
+
+// withVolume returns a copy of device showing volume, a 0–1 scalar. The copy
+// owns its OutputState, so the backend's list is never written through.
+func withVolume(device audio.Device, volume float64) audio.Device {
+	state := *device.Output
+	state.Volume = &volume
+	device.Output = &state
+	return device
+}
+
+// withMuted returns a copy of device showing the given mute state.
+func withMuted(device audio.Device, muted bool) audio.Device {
+	state := *device.Output
+	state.Muted = &muted
+	device.Output = &state
+	return device
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.refreshCmd(), m.watchCmd(), m.pollCmd(), func() tea.Msg {
-		return tea.RequestBackgroundColor()
-	})
+	return tea.Batch(m.refreshCmd(), m.watchCmd(), m.pollCmd(), tea.RequestBackgroundColor)
 }
 
 // watchCmd subscribes to backend change notifications when the backend
@@ -268,11 +266,17 @@ func (m model) pollCmd() tea.Cmd {
 	return tea.Tick(interval, func(time.Time) tea.Msg { return pollMsg{} })
 }
 
+// hasPendingWork reports whether a backend call the user started is in
+// flight or queued, or an output is still saving.
+func (m model) hasPendingWork() bool {
+	return m.loading || len(m.queued) > 0 || len(m.actions) > 0 || m.busyUID != ""
+}
+
 // backgroundRefresh reloads devices only when nothing the user started is
 // still in flight, so an external change can never overwrite an optimistic
 // preview or drop a queued write.
 func (m *model) backgroundRefresh() tea.Cmd {
-	if m.loading || len(m.queued) > 0 || len(m.actions) > 0 || m.busyUID != "" {
+	if m.hasPendingWork() {
 		return nil
 	}
 	m.loading = true
@@ -293,17 +297,9 @@ func (m model) refreshCmdWithStatus(status error) tea.Cmd {
 	}
 }
 
-func (m model) actionCmd(action func(context.Context) error) tea.Cmd {
-	return m.actionCmdWithNotice(action, "")
-}
-
-func (m model) actionCmdWithNotice(action func(context.Context) error, notice string) tea.Cmd {
-	return m.actionCmdWithVolume(action, notice, nil)
-}
-
-func (m model) actionCmdWithVolume(
-	action func(context.Context) error, notice string, volume *volumeRequest,
-) tea.Cmd {
+// actionCmd runs a backend call. notice is shown when it succeeds; volume
+// marks the call as that volume write.
+func actionCmd(action func(context.Context) error, notice string, volume *volumeRequest) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), commandLimit)
 		defer cancel()
@@ -317,29 +313,24 @@ func (m *model) setDevices(devices []audio.Device) {
 		selectedUID = m.devices[m.selected].UID
 	}
 
-	m.devices = visibleOutputs(devices)
+	// Names are cleaned once here so the columns, header, and status notices
+	// never print a device's escape sequences.
+	m.devices = audio.Outputs(devices)
 	if len(m.devices) == 0 {
 		m.selected = 0
 		m.windowStart = 0
 		return
 	}
 
-	for index, device := range m.devices {
-		if device.UID == selectedUID {
-			m.selected = index
-			m.syncWindowStart()
-			return
-		}
+	// Keep focus on the same output; failing that, the default output.
+	switch {
+	case m.indexOfUID(selectedUID) >= 0:
+		m.selected = m.indexOfUID(selectedUID)
+	case m.defaultIndex() >= 0:
+		m.selected = m.defaultIndex()
+	default:
+		m.selected = min(m.selected, len(m.devices)-1)
 	}
-
-	for index, device := range m.devices {
-		if device.IsDefaultOutput {
-			m.selected = index
-			m.syncWindowStart()
-			return
-		}
-	}
-	m.selected = min(m.selected, len(m.devices)-1)
 	m.syncWindowStart()
 }
 
@@ -348,11 +339,19 @@ func (m *model) syncWindowStart() {
 	m.windowStart = start
 }
 
-func (m model) defaultOutput() (audio.Device, bool) {
-	for _, device := range m.devices {
+// defaultIndex is the position of the default output, or -1.
+func (m model) defaultIndex() int {
+	for index, device := range m.devices {
 		if device.IsDefaultOutput {
-			return device, true
+			return index
 		}
+	}
+	return -1
+}
+
+func (m model) defaultOutput() (audio.Device, bool) {
+	if index := m.defaultIndex(); index >= 0 {
+		return m.devices[index], true
 	}
 	return audio.Device{}, false
 }
@@ -373,14 +372,13 @@ func (m *model) moveFocus(delta int) {
 }
 
 func (m *model) focusDefaultOutput() {
-	for index, device := range m.devices {
-		if device.IsDefaultOutput {
-			m.selected = index
-			m.syncWindowStart()
-			return
-		}
+	index := m.defaultIndex()
+	if index < 0 {
+		m.setNotice("No default output available", statusWarning)
+		return
 	}
-	m.setNotice("No default output available", statusWarning)
+	m.selected = index
+	m.syncWindowStart()
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -398,78 +396,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncWindowStart()
 
 	case devicesMsg:
-		m.loading = false
-		m.busyUID = ""
-		if message.err == nil {
-			if message.status != nil {
-				m.err = message.status
-			} else if m.listFailed {
-				m.err = nil
-			}
-			m.listFailed = false
-			m.setDevices(message.devices)
-			m.reapplyPendingVolumes()
-			if message.status == nil && m.notice == "" {
-				m.level = statusNone
-			}
-			if cmd := m.dequeueVolume(); cmd != nil {
-				return m, cmd
-			}
-			return m, m.dequeueActions()
-		}
-		m.err = message.err
-		m.listFailed = true
-		m.notice = ""
-		m.level = statusNone
-		if cmd := m.dequeueVolume(); cmd != nil {
-			return m, cmd
-		}
-		return m, m.dequeueActions()
+		return m.handleDevices(message)
 
 	case actionMsg:
-		m.err = message.err
-		if message.err != nil {
-			m.restorePendingVolumes()
-			m.restoreOptimisticMute()
-			if m.inFlightVolume != nil && !m.hasQueuedVolumeFor(m.inFlightVolume.uid) {
-				delete(m.volumeBaselines, m.inFlightVolume.uid)
-			}
-			m.inFlightVolume = nil
-			if len(m.queued) == 0 {
-				m.volumeBaselines = nil
-			}
-			// Actions queued behind a failed call are dropped: running them
-			// would clear the error before the user has seen it.
-			m.actions = nil
-			m.notice = ""
-			m.level = statusNone
-			m.loading = true
-			m.busyUID = ""
-			return m, m.refreshCmdWithStatus(message.err)
-		}
-		m.optimisticMute = nil
-		if message.volume != nil {
-			m.finishVolumeRequest(*message.volume)
-		}
-		if message.notice == "" {
-			if cmd := m.dequeueVolume(); cmd != nil {
-				return m, cmd
-			}
-		}
-		m.notice = message.notice
-		m.level = statusNone
-		if message.notice != "" {
-			m.level = statusNotice
-		}
-		m.loading = true
-		commands := []tea.Cmd{m.refreshCmd()}
-		if message.notice != "" {
-			notice := message.notice
-			commands = append(commands, tea.Tick(confirmationDuration, func(time.Time) tea.Msg {
-				return clearNoticeMsg{notice: notice}
-			}))
-		}
-		return m, tea.Batch(commands...)
+		return m.handleAction(message)
 
 	case watchStartedMsg:
 		// A backend that cannot watch is not a failure; the poll already
@@ -501,132 +431,233 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyPressMsg:
-		if key.Matches(message, defaultKeyMap.Quit) {
-			return m, tea.Quit
-		}
-		if m.err != nil || m.notice != "" {
-			m.clearStatus()
-		}
-		if m.showHelp {
-			if key.Matches(message, defaultKeyMap.Help, defaultKeyMap.Escape) {
-				m.showHelp = false
-			}
-			return m, nil
-		}
-		if key.Matches(message, defaultKeyMap.Escape) {
-			return m, tea.Quit
-		}
-		if key.Matches(message, defaultKeyMap.Help) {
-			m.showHelp = true
-			return m, nil
-		}
-		if m.loading && len(m.devices) == 0 {
-			return m, nil
-		}
-
-		// Navigation and volume stay live while a backend call is in flight so
-		// held keys are never silently dropped. Volume coalesces into m.queued;
-		// refresh, mute, and switch queue behind it and run once idle.
-		switch {
-		case key.Matches(message, defaultKeyMap.FocusPrevious):
-			m.moveFocus(-1)
-			return m, nil
-		case key.Matches(message, defaultKeyMap.FocusNext):
-			m.moveFocus(1)
-			return m, nil
-		case key.Matches(message, defaultKeyMap.FocusDefault):
-			m.focusDefaultOutput()
-			return m, nil
-		case key.Matches(message, defaultKeyMap.VolumeUp):
-			return m, m.adjustFocusedVolume(volumeStep)
-		case key.Matches(message, defaultKeyMap.VolumeDown):
-			return m, m.adjustFocusedVolume(-volumeStep)
-		case key.Matches(message, defaultKeyMap.VolumeFineUp):
-			return m, m.adjustFocusedVolume(fineVolumeStep)
-		case key.Matches(message, defaultKeyMap.VolumeFineDown):
-			return m, m.adjustFocusedVolume(-fineVolumeStep)
-		case key.Matches(message, defaultKeyMap.VolumeCoarseUp):
-			return m, m.adjustFocusedVolume(coarseVolumeStep)
-		case key.Matches(message, defaultKeyMap.VolumeCoarseDown):
-			return m, m.adjustFocusedVolume(-coarseVolumeStep)
-		case key.Matches(message, defaultKeyMap.VolumeMax):
-			return m, m.setFocusedVolume(100)
-		case key.Matches(message, defaultKeyMap.VolumeMin):
-			return m, m.setFocusedVolume(0)
-		case key.Matches(message, defaultKeyMap.SetLevel):
-			if percent, ok := levelForKey(message.String()); ok {
-				return m, m.setFocusedVolume(percent)
-			}
-			return m, nil
-		}
-
-		var action queuedAction
-		switch {
-		case key.Matches(message, defaultKeyMap.Refresh):
-			action = queuedAction{kind: actionRefresh}
-		case key.Matches(message, defaultKeyMap.Mute):
-			action = queuedAction{kind: actionMute, uid: m.focusedUID()}
-		case key.Matches(message, defaultKeyMap.Switch):
-			action = queuedAction{kind: actionSwitch, uid: m.focusedUID()}
-		default:
-			return m, nil
-		}
-		if m.loading {
-			m.queueAction(action)
-			return m, nil
-		}
-		return m, m.runAction(action)
+		return m.handleKey(message)
 
 	case tea.MouseWheelMsg:
-		if m.showHelp {
-			return m, nil
-		}
-		m.clearStatus()
-		switch message.Button {
-		case tea.MouseWheelUp:
-			return m, m.adjustFocusedVolume(volumeStep)
-		case tea.MouseWheelDown:
-			return m, m.adjustFocusedVolume(-volumeStep)
-		}
+		return m.handleMouseWheel(message)
 
 	case tea.MouseClickMsg:
-		if m.showHelp || message.Button != tea.MouseLeft {
-			return m, nil
-		}
-		hit, ok := m.hitTestColumn(message.X, message.Y)
-		if !ok {
-			m.draggingBar = false
-			return m, nil
-		}
-		m.clearStatus()
-		if hit.index != m.selected {
-			m.selected = hit.index
-			m.syncWindowStart()
-			m.draggingBar = false
-			return m, nil
-		}
-		if hit.onBar {
-			m.draggingBar = true
-			return m, m.setFocusedVolume(percentForBarRow(hit.barRow, hit.barRows))
-		}
-		m.draggingBar = false
+		return m.handleMouseClick(message)
 
 	case tea.MouseMotionMsg:
-		if m.showHelp || !m.draggingBar || message.Button != tea.MouseLeft {
-			return m, nil
-		}
-		barTop, barRows, ok := m.barVerticalBounds()
-		if !ok {
-			return m, nil
-		}
-		row := max(0, min(barRows-1, message.Y-barTop))
-		return m, m.setFocusedVolume(percentForBarRow(row, barRows))
+		return m.handleMouseMotion(message)
 
 	case tea.MouseReleaseMsg:
 		m.draggingBar = false
 	}
 
 	return m, nil
+}
+
+func (m model) handleDevices(message devicesMsg) (tea.Model, tea.Cmd) {
+	m.loading = false
+	m.busyUID = ""
+	if message.err != nil {
+		m.err = message.err
+		m.listFailed = true
+		m.notice = ""
+		m.level = statusNone
+		return m, m.dequeueNext()
+	}
+
+	if message.status != nil {
+		m.err = message.status
+	} else if m.listFailed {
+		m.err = nil
+	}
+	m.listFailed = false
+	m.setDevices(message.devices)
+	m.reapplyPendingVolumes()
+	if message.status == nil && m.notice == "" {
+		m.level = statusNone
+	}
+	return m, m.dequeueNext()
+}
+
+func (m model) handleAction(message actionMsg) (tea.Model, tea.Cmd) {
+	if message.err != nil {
+		return m, m.recoverFromFailedAction(message.err)
+	}
+
+	// Success leaves m.err alone: every action clears the status when it
+	// starts, so an error still set here came from an earlier failure whose
+	// refresh sent this queued write, and must stay until read.
+	m.optimisticMute = nil
+	if message.volume != nil {
+		m.finishVolumeRequest(*message.volume)
+	}
+	if message.notice == "" {
+		if cmd := m.dequeueVolume(); cmd != nil {
+			return m, cmd
+		}
+	}
+	m.notice = message.notice
+	m.level = statusNone
+	m.loading = true
+	if message.notice == "" {
+		return m, m.refreshCmd()
+	}
+	m.level = statusNotice
+	return m, tea.Batch(m.refreshCmd(), clearNoticeAfter(message.notice))
+}
+
+// recoverFromFailedAction rolls back the optimistic previews and refreshes,
+// carrying err as the status so the refresh shows it.
+func (m *model) recoverFromFailedAction(err error) tea.Cmd {
+	m.err = err
+	m.restorePendingVolumes()
+	m.restoreOptimisticMute()
+	if m.inFlightVolume != nil && !m.hasQueuedVolumeFor(m.inFlightVolume.uid) {
+		delete(m.volumeBaselines, m.inFlightVolume.uid)
+	}
+	m.inFlightVolume = nil
+	if len(m.queued) == 0 {
+		m.volumeBaselines = nil
+	}
+	// Actions queued behind a failed call are dropped: running them
+	// would clear the error before the user has seen it.
+	m.actions = nil
+	m.notice = ""
+	m.level = statusNone
+	m.loading = true
+	m.busyUID = ""
+	return m.refreshCmdWithStatus(err)
+}
+
+func (m model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	keys := defaultKeyMap
+	if key.Matches(message, keys.Quit) {
+		return m, tea.Quit
+	}
+	if m.err != nil || m.notice != "" {
+		m.clearStatus()
+	}
+	if m.showHelp {
+		if key.Matches(message, keys.Help, keys.Escape) {
+			m.showHelp = false
+		}
+		return m, nil
+	}
+	switch {
+	case key.Matches(message, keys.Escape):
+		return m, tea.Quit
+	case key.Matches(message, keys.Help):
+		m.showHelp = true
+		return m, nil
+	case m.loading && len(m.devices) == 0:
+		return m, nil
+	}
+
+	// Navigation and volume stay live while a backend call is in flight so
+	// held keys are never silently dropped. Volume coalesces into m.queued;
+	// refresh, mute, and switch queue behind it and run once idle.
+	if cmd, handled := m.handleFocusOrVolumeKey(message); handled {
+		return m, cmd
+	}
+
+	var action queuedAction
+	switch {
+	case key.Matches(message, keys.Refresh):
+		action = queuedAction{kind: actionRefresh}
+	case key.Matches(message, keys.Mute):
+		action = queuedAction{kind: actionMute, uid: m.focusedUID()}
+	case key.Matches(message, keys.Switch):
+		action = queuedAction{kind: actionSwitch, uid: m.focusedUID()}
+	default:
+		return m, nil
+	}
+	if m.loading {
+		m.queueAction(action)
+		return m, nil
+	}
+	return m, m.runAction(action)
+}
+
+// handleFocusOrVolumeKey runs a focus or volume key. It reports false for any
+// other key.
+func (m *model) handleFocusOrVolumeKey(message tea.KeyPressMsg) (tea.Cmd, bool) {
+	keys := defaultKeyMap
+	switch {
+	case key.Matches(message, keys.FocusPrevious):
+		m.moveFocus(-1)
+		return nil, true
+	case key.Matches(message, keys.FocusNext):
+		m.moveFocus(1)
+		return nil, true
+	case key.Matches(message, keys.FocusDefault):
+		m.focusDefaultOutput()
+		return nil, true
+	case key.Matches(message, keys.VolumeUp):
+		return m.adjustFocusedVolume(volumeStep), true
+	case key.Matches(message, keys.VolumeDown):
+		return m.adjustFocusedVolume(-volumeStep), true
+	case key.Matches(message, keys.VolumeFineUp):
+		return m.adjustFocusedVolume(fineVolumeStep), true
+	case key.Matches(message, keys.VolumeFineDown):
+		return m.adjustFocusedVolume(-fineVolumeStep), true
+	case key.Matches(message, keys.VolumeCoarseUp):
+		return m.adjustFocusedVolume(coarseVolumeStep), true
+	case key.Matches(message, keys.VolumeCoarseDown):
+		return m.adjustFocusedVolume(-coarseVolumeStep), true
+	case key.Matches(message, keys.VolumeMax):
+		return m.setFocusedVolume(100), true
+	case key.Matches(message, keys.VolumeMin):
+		return m.setFocusedVolume(0), true
+	case key.Matches(message, keys.SetLevel):
+		if percent, ok := levelForKey(message.String()); ok {
+			return m.setFocusedVolume(percent), true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func (m model) handleMouseWheel(message tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
+	if m.showHelp {
+		return m, nil
+	}
+	m.clearStatus()
+	switch message.Button {
+	case tea.MouseWheelUp:
+		return m, m.adjustFocusedVolume(volumeStep)
+	case tea.MouseWheelDown:
+		return m, m.adjustFocusedVolume(-volumeStep)
+	}
+	return m, nil
+}
+
+func (m model) handleMouseClick(message tea.MouseClickMsg) (tea.Model, tea.Cmd) {
+	if m.showHelp || message.Button != tea.MouseLeft {
+		return m, nil
+	}
+	m.draggingBar = false
+	hit, ok := m.hitTestColumn(message.X, message.Y)
+	if !ok {
+		return m, nil
+	}
+	m.clearStatus()
+	if hit.index != m.selected {
+		m.selected = hit.index
+		m.syncWindowStart()
+		return m, nil
+	}
+	if !hit.onBar {
+		return m, nil
+	}
+	m.draggingBar = true
+	return m, m.setFocusedVolume(percentForBarRow(hit.barRow, hit.barRows))
+}
+
+func (m model) handleMouseMotion(message tea.MouseMotionMsg) (tea.Model, tea.Cmd) {
+	if m.showHelp || !m.draggingBar || message.Button != tea.MouseLeft {
+		return m, nil
+	}
+	barTop, barRows, ok := m.barVerticalBounds()
+	if !ok {
+		return m, nil
+	}
+	row := max(0, min(barRows-1, message.Y-barTop))
+	return m, m.setFocusedVolume(percentForBarRow(row, barRows))
 }
 
 func levelForKey(value string) (int, bool) {
@@ -638,7 +669,7 @@ func levelForKey(value string) (int, bool) {
 
 func (m *model) adjustFocusedVolume(delta int) tea.Cmd {
 	return m.applyFocusedVolume(func(current int) int {
-		return adjustedVolume(current, delta)
+		return audio.ClampPercent(current + delta)
 	})
 }
 
@@ -656,7 +687,7 @@ func (m *model) applyFocusedVolume(next func(current int) int) tea.Cmd {
 	}
 	current := volumePercent(device.Output.Volume)
 	if current < 0 {
-		m.setNotice(fmt.Sprintf("Volume unavailable for %s", device.Name), statusWarning)
+		m.setNotice("Volume unavailable for "+device.Name, statusWarning)
 		return nil
 	}
 
@@ -671,17 +702,13 @@ func (m *model) applyFocusedVolume(next func(current int) int) tea.Cmd {
 	m.rememberVolumeBaseline(device)
 	m.previewFocusedVolume(target)
 	m.busyUID = device.UID
+	// While a call is in flight the queue holds the target until it is idle;
+	// otherwise the queue is empty and this sends the target straight away.
+	m.queued = m.queued.push(volumeRequest{uid: device.UID, percent: target})
 	if m.loading {
-		m.queued = m.queued.push(volumeRequest{uid: device.UID, percent: target})
 		return nil
 	}
-
-	m.loading = true
-	request := volumeRequest{uid: device.UID, percent: target}
-	m.inFlightVolume = &request
-	return m.actionCmdWithVolume(func(ctx context.Context) error {
-		return m.client.SetVolume(ctx, request.uid, request.percent)
-	}, "", &request)
+	return m.dequeueVolume()
 }
 
 // previewFocusedVolume applies an optimistic level to the focused output. The
@@ -691,11 +718,7 @@ func (m *model) previewFocusedVolume(percent int) {
 	if !ok || device.Output == nil || device.Output.Volume == nil {
 		return
 	}
-	state := *device.Output
-	scalar := float64(percent) / 100
-	state.Volume = &scalar
-	device.Output = &state
-	m.devices[m.selected] = device
+	m.devices[m.selected] = withVolume(device, float64(percent)/100)
 }
 
 func (m *model) rememberVolumeBaseline(device audio.Device) {
@@ -716,10 +739,7 @@ func (m *model) restorePendingVolumes() {
 		if !ok || device.Output == nil {
 			continue
 		}
-		state := *device.Output
-		state.Volume = &baseline
-		device.Output = &state
-		m.devices[index] = device
+		m.devices[index] = withVolume(device, baseline)
 	}
 }
 
@@ -754,11 +774,7 @@ func (m *model) reapplyPendingVolumes() {
 		if !ok || device.Output == nil || device.Output.Volume == nil {
 			continue
 		}
-		state := *device.Output
-		scalar := float64(target) / 100
-		state.Volume = &scalar
-		device.Output = &state
-		m.devices[index] = device
+		m.devices[index] = withVolume(device, float64(target)/100)
 	}
 }
 
@@ -773,9 +789,27 @@ func (m *model) dequeueVolume() tea.Cmd {
 	m.loading = true
 	m.busyUID = request.uid
 	m.inFlightVolume = &request
-	return m.actionCmdWithVolume(func(ctx context.Context) error {
-		return m.client.SetVolume(ctx, request.uid, request.percent)
+	client := m.client
+	return actionCmd(func(ctx context.Context) error {
+		return client.SetVolume(ctx, request.uid, request.percent)
 	}, "", &request)
+}
+
+// dequeueNext sends the next queued volume write or, with none waiting, runs
+// the queued actions.
+func (m *model) dequeueNext() tea.Cmd {
+	if cmd := m.dequeueVolume(); cmd != nil {
+		return cmd
+	}
+	return m.dequeueActions()
+}
+
+// clearNoticeAfter clears notice once it has been on screen long enough to
+// read, unless another status has replaced it.
+func clearNoticeAfter(notice string) tea.Cmd {
+	return tea.Tick(confirmationDuration, func(time.Time) tea.Msg {
+		return clearNoticeMsg{notice: notice}
+	})
 }
 
 func (m *model) restoreOptimisticMute() {
@@ -786,11 +820,7 @@ func (m *model) restoreOptimisticMute() {
 		if device.UID != m.optimisticMute.uid || device.Output == nil || device.Output.Muted == nil {
 			continue
 		}
-		state := *device.Output
-		restored := m.optimisticMute.previous
-		state.Muted = &restored
-		device.Output = &state
-		m.devices[index] = device
+		m.devices[index] = withMuted(device, m.optimisticMute.previous)
 		break
 	}
 	m.optimisticMute = nil
@@ -852,10 +882,6 @@ func (m *model) runAction(action queuedAction) tea.Cmd {
 	return nil
 }
 
-func (m *model) toggleFocusedMute() tea.Cmd {
-	return m.toggleMuteAt(m.selected)
-}
-
 // toggleMuteAt flips mute on the output at index, showing the new state
 // before Core Audio confirms it.
 func (m *model) toggleMuteAt(index int) tea.Cmd {
@@ -869,28 +895,20 @@ func (m *model) toggleMuteAt(index int) tea.Cmd {
 		if !ok || name == "" {
 			name = "the focused output"
 		}
-		m.setNotice(fmt.Sprintf("Mute unavailable for %s", name), statusWarning)
+		m.setNotice("Mute unavailable for "+name, statusWarning)
 		return nil
 	}
 	previous := *device.Output.Muted
 	m.optimisticMute = &muteBaseline{uid: device.UID, previous: previous}
-	state := *device.Output
-	next := !previous
-	state.Muted = &next
-	device.Output = &state
-	m.devices[index] = device
+	m.devices[index] = withMuted(device, !previous)
 
 	m.loading = true
 	m.busyUID = device.UID
 	m.clearStatus()
-	uid := device.UID
-	return m.actionCmd(func(ctx context.Context) error {
-		return m.client.ToggleMute(ctx, uid)
-	})
-}
-
-func (m *model) switchFocusedOutput() tea.Cmd {
-	return m.switchOutputAt(m.selected)
+	uid, client := device.UID, m.client
+	return actionCmd(func(ctx context.Context) error {
+		return client.ToggleMute(ctx, uid)
+	}, "", nil)
 }
 
 func (m *model) switchOutputAt(index int) tea.Cmd {
@@ -900,18 +918,15 @@ func (m *model) switchOutputAt(index int) tea.Cmd {
 	}
 	device := m.devices[index]
 	if device.IsDefaultOutput {
-		notice := fmt.Sprintf("Already default: %s", device.Name)
+		notice := "Already default: " + device.Name
 		m.setNotice(notice, statusNotice)
-		return tea.Tick(confirmationDuration, func(time.Time) tea.Msg {
-			return clearNoticeMsg{notice: notice}
-		})
+		return clearNoticeAfter(notice)
 	}
 	m.loading = true
 	m.busyUID = device.UID
 	m.clearStatus()
-	uid := device.UID
-	confirmation := fmt.Sprintf("Default output: %s", device.Name)
-	return m.actionCmdWithNotice(func(ctx context.Context) error {
-		return m.client.SetDefaultOutput(ctx, uid)
-	}, confirmation)
+	uid, client := device.UID, m.client
+	return actionCmd(func(ctx context.Context) error {
+		return client.SetDefaultOutput(ctx, uid)
+	}, "Default output: "+device.Name, nil)
 }

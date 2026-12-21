@@ -66,10 +66,7 @@ func volumeBand(percent, row, height int) string {
 	if percent < amberVolume {
 		return "green"
 	}
-	filled := int(math.Round(float64(percent) * float64(height) / 100))
-	if filled > height {
-		filled = height
-	}
+	filled := min(int(math.Round(float64(percent)*float64(height)/100)), height)
 	topFilled := height - filled
 	level := (height - row) * 100 / height
 	if row == topFilled {
@@ -115,11 +112,9 @@ func hasScaleGutter(width int) bool {
 	return width >= barWidth+2+scaleGutterWidth
 }
 
-func (m model) renderBarCell(device audio.Device, row int, focused, busy bool, width int) string {
-	return m.renderBarCellAtHeight(device, row, focused, busy, width, barHeight)
-}
-
-func (m model) renderBarCellAtHeight(device audio.Device, row int, focused, busy bool, width, height int) string {
+// renderBarCell draws one row of an output's bar in a column of the given
+// width, for a bar height rows tall.
+func (m model) renderBarCell(device audio.Device, row int, focused, busy bool, width, height int) string {
 	percent := -1
 	if device.Output != nil {
 		percent = volumePercent(device.Output.Volume)

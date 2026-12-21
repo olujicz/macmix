@@ -1,3 +1,5 @@
+// Command macmix is a terminal audio mixer for macOS. With no arguments it
+// opens the interactive mixer; with arguments it runs a one-shot command.
 package main
 
 import (

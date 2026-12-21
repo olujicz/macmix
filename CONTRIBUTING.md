@@ -4,7 +4,8 @@
 
 MacMix targets macOS with CGO enabled and requires the Xcode Command Line
 Tools, Go 1.26, [`mise`](https://mise.jdx.dev/), and
-[`just`](https://just.systems/). Install the pinned Go toolchain with:
+[`just`](https://just.systems/). Install the pinned Go toolchain and
+golangci-lint with:
 
 ```sh
 mise install
@@ -48,6 +49,12 @@ just build
 just run
 ```
 
+`just check` runs everything CI runs: the gofmt check, `go mod tidy -diff`,
+`go vet`, golangci-lint (configured in `.golangci.yml`), and the tests with the
+race detector. Each step also has its own recipe: `fmt-check`, `tidy-check`,
+`vet`, `lint`, and `test-race`. The golangci-lint version is pinned in
+`mise.toml` and in `.github/workflows/ci.yml`; change both together.
+
 For focused work, run the smallest relevant package or test, for example:
 
 ```sh
@@ -56,11 +63,10 @@ go test ./internal/audio
 go test ./internal/coreaudio
 ```
 
-Format Go sources with `gofmt` and check formatting with:
+Format Go sources with `just fmt`. Many lint findings fix themselves with:
 
 ```sh
-gofmt -w ./cmd ./internal
-gofmt -l ./cmd ./internal
+golangci-lint run --fix ./...
 ```
 
 ## Audio and test safety
