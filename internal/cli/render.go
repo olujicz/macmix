@@ -109,6 +109,7 @@ func (r *runner) printHelp() error {
   status                   show the output you are listening to
   list                     list every output; ● marks the default
   use <output>             switch to another output
+  list --names             print only the names, one per line
 
 %s
   -d, --device <output>    act on another output, not the default

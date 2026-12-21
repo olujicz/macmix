@@ -10,6 +10,34 @@ Tools, Go 1.26, [`mise`](https://mise.jdx.dev/), and
 mise install
 ```
 
+## Build and install
+
+```sh
+just install  # build and install to ~/.local/bin/macmix
+just build    # build ./bin/macmix
+just run      # run without installing; pass arguments, as in: just run list
+```
+
+Set `MACMIX_INSTALL_DIR` to install somewhere else:
+
+```sh
+MACMIX_INSTALL_DIR=/path/to/bin just install
+```
+
+## Code layout
+
+- `cmd/macmix`: the entry point. It opens the mixer with no arguments and
+  hands any arguments to `internal/cli`.
+- `internal/cli`: the one-shot commands, such as `macmix up` and `macmix use`.
+- `internal/audio`: backend-neutral device types and audio interfaces.
+- `internal/coreaudio`: the native Core Audio backend and the
+  unsupported-platform fallback.
+- `internal/tui`: the Bubble Tea mixer: model, input handling, and rendering.
+
+When you change a command, flag, or alias, update the `internal/cli` tests,
+the help text in `internal/cli/render.go`, the three completion scripts in
+`internal/cli/completion.go`, and the README.
+
 ## Development checks
 
 Run these commands from the repository root:

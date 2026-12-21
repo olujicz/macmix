@@ -1,176 +1,285 @@
 # [MacMix](https://github.com/olujicz/macmix)
 
-MacMix is a small, alsamixer-inspired terminal mixer for macOS. It lists
-audio outputs, lets you adjust volume, mute outputs, and switch the default
-output. MacMix talks to Core Audio directly and needs no helper tools.
+MacMix controls your Mac's sound from the terminal. Open it for an
+alsamixer-style mixer, or run one command such as `macmix up` or
+`macmix use airpods` and get your prompt back. It talks to Core Audio
+directly and needs no helper tools.
+
+```text
+$ macmix list
+1   PHL 276E8V           fixed volume
+2 ● External Headphones  ███████░░░░░░░░░░░░░  35%  muted
+3   Mac mini Speakers    ████░░░░░░░░░░░░░░░░  20%
+```
 
 ## Install
 
 MacMix needs macOS, Go 1.26 or later, and the Xcode Command Line Tools
-(`xcode-select --install`) for cgo.
+(`xcode-select --install`).
 
 ```sh
 go install github.com/olujicz/macmix/cmd/macmix@latest
 ```
 
-Then run `macmix` to open the mixer, or `macmix --version` to print the installed version. Make
-sure `$(go env GOPATH)/bin` is on your `PATH`.
-
-## Build from source
-
-Development uses [`mise`](https://mise.jdx.dev/) for the pinned Go toolchain
-and [`just`](https://just.systems/) for tasks:
+Go puts the binary in `$(go env GOPATH)/bin`. Make sure that folder is on
+your `PATH`, then check the install:
 
 ```sh
-mise install
+macmix --version
 ```
 
-From the repository root:
+To build from a clone instead, run `just install`. It puts the binary in
+`~/.local/bin`, or in the folder you name with `MACMIX_INSTALL_DIR`. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the toolchain.
+
+## Quick start
 
 ```sh
-just install  # install to ~/.local/bin/macmix
-just build    # build ./bin/macmix
-just run      # run without installing
-just test     # run the test suite
-just check    # check formatting, vet, and test
+macmix                 # open the mixer
+macmix up              # 5% louder
+macmix down            # 5% quieter
+macmix mute            # mute; unmute turns it back on
+macmix use airpods     # play through your AirPods
+macmix help            # every command
 ```
 
-Override the install location with `MACMIX_INSTALL_DIR`:
-
-```sh
-MACMIX_INSTALL_DIR=/path/to/bin just install
-```
-
-Run the installed binary with `macmix` when its install directory is on your
-`PATH`, or invoke `~/.local/bin/macmix` directly.
-
-The default test suite does not change the machine's audio state. Live Core
-Audio tests are opt-in and can move the real output volume:
-
-```sh
-MACMIX_LIVE_AUDIO=1 just test -run TestCoreAudioNotifiesOnExternalVolumeChange
-```
+Then [turn on tab completion](#tab-completion) so your shell fills in
+commands and output names for you.
 
 ## Commands
 
-Run `macmix` with no arguments to open the mixer. Add a command to change
-something and exit, which suits shell aliases, scripts, and hotkey tools:
+Every command acts on the **default output**, the one macOS plays sound
+through, unless you add `-d` to pick another.
+
+| Command | What it does |
+|---|---|
+| `macmix up [step]` | Turn the volume up by `step` percent, 5 if you leave it out |
+| `macmix down [step]` | Turn the volume down |
+| `macmix volume` | Print the volume as a bare number, such as `35` |
+| `macmix volume 40` | Set the volume to 40% (`40%` works too) |
+| `macmix volume +10` | Change the volume by 10%; `-10` lowers it |
+| `macmix volume max` | Set the volume to 100% |
+| `macmix mute` | Mute |
+| `macmix unmute` | Unmute |
+| `macmix toggle` | Mute if sound is on, unmute if it is off |
+| `macmix status` | Show the default output, its volume, and whether it is muted |
+| `macmix list` | List every output, numbered, with `●` on the default |
+| `macmix use <output>` | Make another output the default |
+| `macmix completion <shell>` | Print a completion script for `fish`, `zsh`, or `bash` |
+| `macmix help` | Show help |
+| `macmix version` | Print the version |
+
+Short forms: `st` for `status`, `ls` for `list`, `vol` for `volume`, and
+`switch` for `use`. `macmix volume up` and `macmix volume down` work as well.
+
+A few things behave the way the keys on a Mac keyboard do:
+
+- Turning the volume **up unmutes** the output. Turning it down does not.
+- `mute` and `unmute` set the state, so running one twice changes nothing.
+- The volume stops at 0% and 100%, so `macmix up 50` at 80% gives 100%.
+
+### Naming an output
+
+You can name an output three ways:
+
+- By its **number** from `macmix list`: `macmix use 2`.
+- By **any words** from its name, in any case: `macmix use airpods` or
+  `macmix use pro speak`. You don't need quotes around several words.
+- By its **full name**, or by its unique ID (UID) from `macmix list --json`.
+
+If your words fit more than one output, MacMix lists the ones that match and
+changes nothing. Add a word, or use the number. The numbers can change when
+you connect or remove a device, so use a name in scripts.
+
+### Changing another output
+
+Add `-d` (or `--device`) to change an output without making it the default:
 
 ```sh
-macmix up                # louder by 5%
-macmix down 10           # quieter by 10%
-macmix volume            # print the level, for example 35
-macmix volume 40         # set 40%
-macmix volume +10        # or -10
-macmix mute              # also unmute and toggle
-macmix status            # the output you are listening to
-macmix list              # every output; ● marks the default
-macmix use airpods       # switch the default output
+macmix volume 30 -d tv      # set the TV to 30% while you keep listening here
+macmix mute -d speakers
 ```
 
-Name an output by its number from `macmix list` or by any words from its
-name, so `macmix use airpods`, `macmix use pro speak`, and `macmix use 2`
-all work. A name that fits more than one output asks you to be more specific.
+Flags can go anywhere on the line, so `macmix -d tv volume 30` works too.
 
-Commands act on the default output. Add `-d` (`--device`) to change
-another output without switching to it:
+### Flags
+
+| Flag | What it does |
+|---|---|
+| `-d`, `--device <output>` | Act on this output instead of the default |
+| `-j`, `--json` | Print JSON instead of text |
+| `-q`, `--quiet` | Print nothing when the command works |
+| `--names` | With `list`: print only the names, one per line |
+| `-h`, `--help` | Show help |
+| `-v`, `--version` | Print the version |
+
+## Scripts and hotkeys
+
+`macmix volume` prints a bare number, and `--json` prints the full state:
 
 ```sh
-macmix volume 30 -d tv
+$ macmix status --json
+{
+  "name": "External Headphones",
+  "uid": "BuiltInHeadphoneOutputDevice",
+  "default": true,
+  "volume": 35,
+  "muted": true,
+  "channels": 2
+}
 ```
 
-Turning the volume up also unmutes, like the volume keys on a Mac keyboard.
-`mute` and `unmute` set the state rather than flip it, so running one twice
-is safe. Short aliases: `st`, `ls`, `vol`, `switch`.
+`macmix list --json` prints an array of the same objects, each with an
+`index` that matches the number in `macmix list`. `volume` and `muted` are
+`null` when the output has no software control for them.
 
-Other flags: `-j` (`--json`) prints JSON for scripts, `-q` (`--quiet`)
-prints nothing when the command works, and `macmix help` lists everything.
-A mistake in the command line exits with status 2; a Core Audio failure exits
-with 1.
-
-Tab completion, including live output names:
+Some examples:
 
 ```sh
+# Names of every muted output
+macmix list --json | jq -r '.[] | select(.muted) | .name'
+
+# Volume in a tmux status bar
+set -g status-right '#(macmix volume)%'
+
+# Short fish abbreviations
+abbr -a vu 'macmix up'
+abbr -a vd 'macmix down'
+```
+
+The exit status tells a script what happened:
+
+- **0**: the command worked.
+- **1**: the change failed, for example on a fixed-volume output.
+- **2**: the command line is wrong, such as a typo, a bad level, or an output
+  name that fits no output or several.
+
+With `--quiet`, a command that works prints nothing, which suits hotkey
+tools. Errors still print.
+
+Hotkey tools such as Hammerspoon, skhd, or Shortcuts don't read your shell's
+`PATH`, so give them the full path to the binary. `command -v macmix` prints
+it. In Hammerspoon, for example:
+
+```lua
+local macmix = os.getenv("HOME") .. "/.local/bin/macmix"
+hs.hotkey.bind({"ctrl", "alt"}, "up", function() hs.execute(macmix .. " up -q") end)
+hs.hotkey.bind({"ctrl", "alt"}, "down", function() hs.execute(macmix .. " down -q") end)
+```
+
+## Tab completion
+
+Completion fills in commands, flags, and the names of the outputs connected
+right now.
+
+```sh
+# fish
 macmix completion fish > ~/.config/fish/completions/macmix.fish
-echo 'source <(macmix completion zsh)' >> ~/.zshrc
-echo 'source <(macmix completion bash)' >> ~/.bashrc
+
+# zsh: add to ~/.zshrc
+source <(macmix completion zsh)
+
+# bash: add to ~/.bashrc
+source <(macmix completion bash)
 ```
 
-## Controls
+After you update MacMix, run the fish command again so new commands appear.
+The zsh and bash lines load the current script each time a shell starts.
 
-Keyboard controls:
+## The mixer
 
-- `↑` / `k` / `+` / `=`: volume up by 5%
-- `↓` / `j` / `-` / `_`: volume down by 5%
-- `Shift+↑` / `K`: fine volume up by 1%
-- `Shift+↓` / `J`: fine volume down by 1%
-- `PgUp` / `PgDn`: volume up or down by 25%
-- `Home` / `End`: set full volume or silence
-- `0`–`9`: set volume to 0%–90%
-- `←` / `h` / `Shift+Tab`: focus the previous output
-- `→` / `l` / `Tab`: focus the next output
-- `d`: focus the current default output
-- `Enter`: make the focused output the default
-- `m` / `Space`: mute or unmute the focused output
-- `r`: refresh devices
-- `?`: show help
-- `q` / `Ctrl+C`: quit
-- `Esc`: quit, or close the help view
+Run `macmix` with no arguments to open the mixer. Each output gets a column
+with a volume bar. The focused output has a frame, and the header shows its
+level, mute state, and channel count.
 
-Mouse controls:
+### Keys
 
-- Mouse wheel up/down: adjust the focused output by 5%
-- Left-click an unfocused column: focus that output
-- Left-click or drag on the focused output's volume bar: set volume directly
+| Key | Action |
+|---|---|
+| `↑` `k` `+` `=` | Volume up 5% |
+| `↓` `j` `-` `_` | Volume down 5% |
+| `Shift+↑` `K` | Volume up 1% |
+| `Shift+↓` `J` | Volume down 1% |
+| `PgUp` `PgDn` | Volume up or down 25% |
+| `Home` `End` | Full volume, or silence |
+| `0` to `9` | Set the volume to 0% to 90% |
+| `←` `h` `Shift+Tab` | Focus the previous output |
+| `→` `l` `Tab` | Focus the next output |
+| `d` | Focus the default output |
+| `Enter` | Make the focused output the default |
+| `m` `Space` | Mute or unmute the focused output |
+| `r` | Refresh the list of outputs |
+| `?` | Show help |
+| `q` `Ctrl+C` | Quit |
+| `Esc` | Quit, or close the help view |
 
-## Behavior
+### Mouse
 
-MacMix refreshes on startup, when you press `r`, after a successful action,
-when Core Audio reports a device or setting change, and on a polling tick. If
-the backend cannot provide change notifications, polling continues. These
-updates include changes made through the menu bar or media keys, default-output
-switches, and devices being plugged in. A background refresh waits while an
-initial load, queued volume write, or other output action is pending, so it
-does not overwrite the optimistic preview. Volume changes are coalesced per
-output and focus remains responsive while a write is in flight. Pressing `m`,
-`Enter`, or `r` during a write queues the action; it runs against the output
-that was focused when you pressed it, once the write finishes.
+- Scroll to change the focused output's volume by 5%.
+- Click a column to focus that output.
+- Click or drag on the focused output's bar to set the volume directly.
 
-On outputs with per-channel volume only, MacMix moves the loudest channel to
-the new level and scales the others with it, so a left/right balance set in
-Audio MIDI Setup is kept. Taking every channel to 0% loses that balance.
+### What the mixer shows
 
-Fixed-level outputs remain visible. Volume and mute availability are
-independent: when Core Audio does not expose software volume, MacMix shows the
-unavailable volume UI, such as `n/a` and a disabled bar; when it does not
-expose mute, the status shows `MUTE N/A`. Each unavailable action shows a
-warning instead of silently affecting another output.
+The mixer **stays in sync** with the rest of macOS. Changes from the menu bar,
+the volume keys, or another app appear on their own, and so do devices you
+plug in or connect. It also checks for changes on a timer, in case Core Audio
+stops sending notices.
 
-The layout adapts to narrow and short terminals. At supported widths, all
-outputs remain usable: wider terminals expand column widths so long names stay
-readable and center the mixer stage vertically with a bottom-pinned footer,
-medium widths use a horizontal sliding window with overflow indicators, narrower
-terminals use a focused-output view and compact summary, while a terminal below
-the minimum required width shows a resize prompt. Bar height adapts to available
-space, and the help/footer content wraps or reduces to essential bindings when
-needed. The selected output gets an accent frame and dim scale markers,
-fixed-level outputs are marked with `⊘`, and changing the default output shows a
-short confirmation. The header includes the live output count, and the focused
-output's level, state, and channel count remain visible above the meters. Status
-messages use semantic markers as well as text, while the footer and help view
-show only controls available for the focused output. The mute action is labeled
-`mute` or `unmute` as appropriate. With `NO_COLOR` set or on a terminal
-without colour, empty bar tracks are drawn with `░` and the focused output gets
-a heavy frame, so nothing depends on colour alone.
+Keys you press while a change is still being written are **not lost**. Volume
+keys add up, and `m`, `Enter`, or `r` run once the write finishes, on the
+output that was focused when you pressed them. You can move focus to another
+output while a change is being written.
 
-## Architecture
+Some outputs, such as many HDMI and DisplayPort monitors, have a **fixed
+volume** that macOS cannot change. The mixer still lists them, marked `⊘`
+with `n/a` and a disabled bar. An output without a software mute shows
+`MUTE N/A`. Pressing a key that an output does not support shows a warning
+and never changes another output.
 
-- `cmd/macmix`: application entry point; opens the mixer or runs a command.
-- `internal/cli`: one-shot commands such as `macmix up` and `macmix use`.
-- `internal/audio`: backend-neutral device types and audio interfaces.
-- `internal/coreaudio`: native Darwin/Core Audio backend and unsupported-platform
-  fallback.
-- `internal/tui`: Bubble Tea model, commands, input handling, and rendering.
+On outputs that only have a volume per channel, MacMix moves the loudest
+channel to the new level and scales the others with it. That keeps a
+left/right balance you set in **Audio MIDI Setup**, until you take every
+channel to 0%.
+
+The layout fits the terminal. Wide windows give each output a wider column.
+Medium windows scroll sideways and show arrows for outputs off screen. Narrow
+windows show the focused output with a short summary of the rest. A window
+too small to use asks you to make it bigger. The footer and help view list
+only the keys that work on the focused output.
+
+With `NO_COLOR` set, or in a terminal without colour, empty parts of a bar
+show as `░`. The focused output gets a heavy frame, so nothing depends on
+colour alone.
+
+## Troubleshooting
+
+**"has a fixed volume"** means macOS cannot set that output's volume. This is
+common with HDMI and DisplayPort monitors. Use the monitor's own buttons or
+menu.
+
+**"cannot be muted from software"** means the output has no mute control that
+macOS can reach. Turn the volume down with `macmix volume 0` instead, if the
+output allows it.
+
+**"no output matches"** means no connected output has all of your words in its
+name. Run `macmix list` to see the exact names. A Bluetooth device only appears
+after you connect it in **Control Center** or **System Settings > Bluetooth**.
+
+**"matches …"** means your words fit more than one output. Add a word from the
+name you want, or use its number from `macmix list`.
+
+**"command not found"** means the folder with the binary is not on your
+`PATH`. Add `$(go env GOPATH)/bin` (for `go install`) or `~/.local/bin` (for
+`just install`).
+
+**A hotkey does nothing** usually means the hotkey tool can't find `macmix`.
+Use the full path, as in [Scripts and hotkeys](#scripts-and-hotkeys).
+
+## Contributing and security
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) to build, test, and change MacMix, and
+[SECURITY.md](SECURITY.md) to report a security problem.
 
 ## License
 
