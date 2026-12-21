@@ -232,6 +232,7 @@ static OSStatus macmix_read_volume(
 		kAudioObjectPropertyElementMain);
 	*has_property = 0;
 	*settable = 0;
+	bool has_main = false;
 
 	for (UInt32 element = 0; element <= (UInt32)channels; element++) {
 		address.mElement = element;
@@ -245,9 +246,17 @@ static OSStatus macmix_read_volume(
 		if (status != noErr) {
 			return status;
 		}
+		// The main element is the device's volume. Without one, report the
+		// loudest channel, which is the channel macmix_set_volume targets.
 		if (!*has_property) {
 			*value = scalar;
 			*has_property = 1;
+		} else if (element != kAudioObjectPropertyElementMain &&
+				!has_main && scalar > *value) {
+			*value = scalar;
+		}
+		if (element == kAudioObjectPropertyElementMain) {
+			has_main = true;
 		}
 		if (macmix_is_settable(device, address)) {
 			*settable = 1;
@@ -310,9 +319,11 @@ static int macmix_find_device(
 		kAudioObjectPropertyElementMain);
 		char *candidate = NULL;
 		status = macmix_read_string(ids[index], address, &candidate);
-		if (status != noErr) {
-			free(ids);
-			return macmix_set_status_error(error_message, "read device UID", status);
+		if (status != noErr || candidate == NULL) {
+			// Another device may be mid-teardown (e.g. just unplugged); it
+			// cannot be the one we are looking for, so skip it.
+			free(candidate);
+			continue;
 		}
 		bool matches = strcmp(candidate, uid) == 0;
 		free(candidate);
@@ -393,38 +404,22 @@ int macmix_list_devices(
 			kAudioObjectPropertyScopeGlobal,
 		kAudioObjectPropertyElementMain);
 
+		// A device that fails a per-device read is usually being torn down
+		// (e.g. just unplugged). Skip it rather than failing the whole list,
+		// so the remaining outputs stay usable.
 		status = macmix_read_alive(ids[index], &alive);
-		if (status != noErr) {
-			free(uid);
-			free(name);
-			macmix_free_devices(result, device_count);
-			free(ids);
-			return macmix_set_status_error(error_message, "read device state", status);
-		}
-		if (!alive) {
+		if (status != noErr || !alive) {
 			continue;
 		}
 		status = macmix_read_output_channels(ids[index], &channels);
-		if (status != noErr) {
-			macmix_free_devices(result, device_count);
-			free(ids);
-			return macmix_set_status_error(error_message, "read output channels", status);
-		}
-		if (channels < 1) {
+		if (status != noErr || channels < 1) {
 			continue;
 		}
 		status = macmix_read_string(ids[index], uid_address, &uid);
-		if (status != noErr) {
+		if (status != noErr || uid == NULL || uid[0] == '\0') {
+			// Without a persistent UID the device cannot be targeted safely.
 			free(uid);
-			macmix_free_devices(result, device_count);
-			free(ids);
-			return macmix_set_status_error(error_message, "read device UID", status);
-		}
-		if (uid == NULL || uid[0] == '\0') {
-			free(uid);
-			macmix_free_devices(result, device_count);
-			free(ids);
-			return macmix_set_error(error_message, "device has no persistent UID");
+			continue;
 		}
 		status = macmix_read_string(ids[index], name_address, &name);
 		if (status != noErr || name == NULL || name[0] == '\0') {
@@ -448,9 +443,9 @@ int macmix_list_devices(
 			ids[index], channels, &item->volume,
 			&item->has_volume, &item->volume_settable);
 		if (status != noErr) {
-			macmix_free_devices(result, device_count);
-			free(ids);
-			return macmix_set_status_error(error_message, "read volume", status);
+			// Show the output with an unavailable volume rather than dropping it.
+			item->has_volume = 0;
+			item->volume_settable = 0;
 		}
 		if (!item->volume_settable) {
 			item->has_volume = 0;
@@ -459,9 +454,8 @@ int macmix_list_devices(
 			ids[index], channels, &item->muted,
 			&item->has_mute, &item->mute_settable);
 		if (status != noErr) {
-			macmix_free_devices(result, device_count);
-			free(ids);
-			return macmix_set_status_error(error_message, "read mute", status);
+			item->has_mute = 0;
+			item->mute_settable = 0;
 		}
 		if (!item->mute_settable) {
 			item->has_mute = 0;
@@ -508,6 +502,23 @@ int macmix_set_default_output(const char *uid, char **error_message) {
 	return 0;
 }
 
+// macmix_balanced_level scales one channel so the loudest channel lands on
+// target and the ratios between channels are kept. When every channel is
+// silent there is no balance to keep, so each channel gets the target.
+static Float32 macmix_balanced_level(Float32 current, Float32 loudest, Float32 target) {
+	if (loudest <= 0) {
+		return target;
+	}
+	Float32 level = current / loudest * target;
+	if (level < 0) {
+		return 0;
+	}
+	if (level > 1) {
+		return 1;
+	}
+	return level;
+}
+
 int macmix_set_volume(
 		const char *uid, int percent, char **error_message) {
 	AudioDeviceID device = kAudioObjectUnknown;
@@ -543,21 +554,58 @@ int macmix_set_volume(
 		return 0;
 	}
 
-	bool found_writable = false;
+	// No main volume: the device has per-channel volume only. Move the loudest
+	// channel to the target and scale the others with it, so a left/right
+	// balance set elsewhere (e.g. Audio MIDI Setup) survives the change.
+	if (channels < 1) {
+		return macmix_set_error(error_message,
+			"device '%s' does not expose writable software volume", uid);
+	}
+	UInt32 *elements = calloc((size_t)channels, sizeof(UInt32));
+	Float32 *levels = calloc((size_t)channels, sizeof(Float32));
+	if (elements == NULL || levels == NULL) {
+		free(elements);
+		free(levels);
+		return macmix_set_error(error_message, "allocate channel volumes");
+	}
+	int writable = 0;
+	Float32 loudest = 0;
 	for (UInt32 element = 1; element <= (UInt32)channels; element++) {
 		address.mElement = element;
 		if (!macmix_has_property(device, address) ||
 				!macmix_is_settable(device, address)) {
 			continue;
 		}
-		os_status = AudioObjectSetPropertyData(
-			device, &address, 0, NULL, sizeof(scalar), &scalar);
+		Float32 level = 0;
+		UInt32 data_size = sizeof(level);
+		os_status = AudioObjectGetPropertyData(
+			device, &address, 0, NULL, &data_size, &level);
 		if (os_status != noErr) {
+			free(elements);
+			free(levels);
+			return macmix_set_status_error(error_message, "read volume", os_status);
+		}
+		elements[writable] = element;
+		levels[writable] = level;
+		writable++;
+		if (level > loudest) {
+			loudest = level;
+		}
+	}
+	for (int index = 0; index < writable; index++) {
+		Float32 level = macmix_balanced_level(levels[index], loudest, scalar);
+		address.mElement = elements[index];
+		os_status = AudioObjectSetPropertyData(
+			device, &address, 0, NULL, sizeof(level), &level);
+		if (os_status != noErr) {
+			free(elements);
+			free(levels);
 			return macmix_set_status_error(error_message, "set volume", os_status);
 		}
-		found_writable = true;
 	}
-	if (found_writable) {
+	free(elements);
+	free(levels);
+	if (writable > 0) {
 		return 0;
 	}
 	return macmix_set_error(error_message,
@@ -819,6 +867,7 @@ import "C"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"unsafe"
 
@@ -844,7 +893,7 @@ func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {
 	var message *C.char
 	status := C.macmix_list_devices(&records, &count, &message)
 	if status != 0 {
-		return nil, takeCoreAudioError("list devices", status, message)
+		return nil, takeCoreAudioError("list devices", message)
 	}
 	defer C.macmix_free_devices(records, count)
 
@@ -879,35 +928,31 @@ func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {
 	return devices, nil
 }
 
-func takeCoreAudioError(operation string, status C.int, message *C.char) error {
+func takeCoreAudioError(operation string, message *C.char) error {
 	defer func() {
 		if message != nil {
 			C.macmix_free_error(message)
 		}
 	}()
-	text := "Core Audio returned an error"
-	if message != nil && C.GoString(message) != "" {
-		text = C.GoString(message)
+	// The C message names the operation and carries the real OSStatus.
+	if message != nil {
+		if text := C.GoString(message); text != "" {
+			return errors.New(text)
+		}
 	}
-	return fmt.Errorf("MacMix %s: %s (OSStatus %d)", operation, text, int(status))
+	return fmt.Errorf("%s failed", operation)
 }
 
 func callCoreAudioMutation(operation string, call func(**C.char) C.int) error {
 	var message *C.char
 	status := call(&message)
-	defer func() {
+	if status == 0 {
 		if message != nil {
 			C.macmix_free_error(message)
 		}
-	}()
-	if status == 0 {
 		return nil
 	}
-	text := "Core Audio returned an error"
-	if message != nil && C.GoString(message) != "" {
-		text = C.GoString(message)
-	}
-	return fmt.Errorf("MacMix %s: %s (OSStatus %d)", operation, text, int(status))
+	return takeCoreAudioError(operation, message)
 }
 
 func (coreAudioBackend) SetDefaultOutput(ctx context.Context, uid string) error {

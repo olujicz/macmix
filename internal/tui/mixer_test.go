@@ -557,7 +557,7 @@ func TestViewCentersHeaderAndFooterHorizontally(t *testing.T) {
 	footerLines := strings.Split(footerContent, "\n")
 	footerWidth := 0
 	for _, line := range footerLines {
-		footerWidth = maxInt(footerWidth, lipgloss.Width(line))
+		footerWidth = max(footerWidth, lipgloss.Width(line))
 	}
 	var footerLine string
 	for _, line := range lines {
@@ -1541,7 +1541,7 @@ func TestClosedWatchFallsBackToFastPolling(t *testing.T) {
 		t.Fatal("model reports watching after the channel closed")
 	}
 	if cmd == nil {
-		t.Fatal("polling did not restart after the watch channel closed")
+		t.Fatal("no refresh after the watch channel closed")
 	}
 }
 
@@ -1674,4 +1674,44 @@ func foregroundOf(t *testing.T, style lipgloss.Style) string {
 		t.Fatalf("style rendered no foreground colour: %q", rendered)
 	}
 	return match[1]
+}
+
+// A background refresh must not erase an action error before the user reads it.
+func TestBackgroundRefreshKeepsActionError(t *testing.T) {
+	volume := 0.5
+	devices := []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}}
+	actionErr := errors.New("set volume failed")
+	m := model{client: &fakeBackend{}, devices: devices, err: actionErr}
+
+	updated, _ := m.Update(devicesMsg{devices: devices})
+	if got := updated.(model).err; got != actionErr {
+		t.Fatalf("err = %v, want the action error kept", got)
+	}
+}
+
+// A successful refresh clears an error that came from a failed device list.
+func TestSuccessfulRefreshClearsListError(t *testing.T) {
+	volume := 0.5
+	devices := []audio.Device{{UID: "speakers", Output: &audio.OutputState{Volume: &volume}}}
+	m := model{client: &fakeBackend{}}
+
+	updated, _ := m.Update(devicesMsg{err: errors.New("list devices failed")})
+	updated, _ = updated.(model).Update(devicesMsg{devices: devices})
+	if got := updated.(model).err; got != nil {
+		t.Fatalf("err = %v, want nil after a successful refresh", got)
+	}
+}
+
+func TestMinimalViewShowsError(t *testing.T) {
+	volume := 0.5
+	m := model{
+		client:  &fakeBackend{},
+		devices: []audio.Device{{UID: "speakers", Name: "Speakers", Output: &audio.OutputState{Volume: &volume}}},
+		width:   60,
+		height:  6,
+		err:     errors.New("set volume failed"),
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "set volume failed") {
+		t.Fatalf("minimal view hides the error:\n%s", view)
+	}
 }

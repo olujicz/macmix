@@ -95,7 +95,7 @@ func (coreAudioBackend) Watch(ctx context.Context) (<-chan struct{}, error) {
 	status := C.macmix_start_watching(&message)
 	if status != 0 {
 		coreAudioWatchers.registryMu.Unlock()
-		return nil, takeCoreAudioError("watch devices", C.int(status), message)
+		return nil, takeCoreAudioError("watch devices", message)
 	}
 	coreAudioWatchers.watching++
 

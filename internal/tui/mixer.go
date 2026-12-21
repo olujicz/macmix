@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/compat"
-	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/olujicz/macmix/internal/audio"
 )
@@ -315,21 +314,24 @@ const (
 )
 
 type model struct {
-	client       audio.Backend
-	devices      []audio.Device
-	selected     int
-	width        int
-	height       int
-	loading      bool
-	busyUID      string
-	showHelp     bool
-	err          error
-	notice       string
-	level        statusLevel
-	helpView     help.Model
-	watching     bool
-	changes      <-chan struct{}
-	colorProfile colorprofile.Profile
+	client   audio.Backend
+	devices  []audio.Device
+	selected int
+	width    int
+	height   int
+	loading  bool
+	busyUID  string
+	showHelp bool
+	err      error
+	notice   string
+	level    statusLevel
+	helpView help.Model
+	watching bool
+	changes  <-chan struct{}
+	// listFailed records that the current error came from a failed device
+	// list, so the next successful refresh clears it. Action errors stay until
+	// the user acts again; a background poll must not erase them unread.
+	listFailed bool
 	// queued holds the most recent volume target per output that could not be
 	// sent because another backend call was still in flight. Coalescing here
 	// keeps held keys and wheel scrolling responsive without racing Core
@@ -682,9 +684,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		compat.HasDarkBackground = message.IsDark()
 		m.helpView.Styles = newHelpStyles()
 
-	case tea.ColorProfileMsg:
-		m.colorProfile = message.Profile
-
 	case tea.WindowSizeMsg:
 		m.width = message.Width
 		m.height = message.Height
@@ -692,19 +691,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case devicesMsg:
 		m.loading = false
 		m.busyUID = ""
-		m.err = message.err
 		if message.err == nil {
-			m.setDevices(message.devices)
-			m.reapplyPendingVolumes()
 			if message.status != nil {
 				m.err = message.status
-			} else if m.notice == "" {
+			} else if m.listFailed {
+				m.err = nil
+			}
+			m.listFailed = false
+			m.setDevices(message.devices)
+			m.reapplyPendingVolumes()
+			if message.status == nil && m.notice == "" {
 				m.level = statusNone
 			}
 			if cmd := m.dequeueVolume(); cmd != nil {
 				return m, cmd
 			}
 		} else {
+			m.err = message.err
+			m.listFailed = true
 			m.notice = ""
 			m.level = statusNone
 			if cmd := m.dequeueVolume(); cmd != nil {
@@ -716,6 +720,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = message.err
 		if message.err != nil {
 			m.restorePendingVolumes()
+			if m.inFlightVolume != nil && !m.hasQueuedVolumeFor(m.inFlightVolume.uid) {
+				delete(m.volumeBaselines, m.inFlightVolume.uid)
+			}
 			m.inFlightVolume = nil
 			if len(m.queued) == 0 {
 				m.volumeBaselines = nil
@@ -759,9 +766,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case watchEndedMsg:
+		// The poll loop is already running and picks up the faster interval
+		// on its next tick; starting another would double the refreshes.
+		// Refresh once now in case a change slipped through as the watch ended.
 		m.watching = false
 		m.changes = nil
-		return m, m.pollCmd()
+		return m, m.backgroundRefresh()
 
 	case externalChangeMsg:
 		return m, tea.Batch(waitForChangeCmd(m.changes), m.backgroundRefresh())
@@ -1025,7 +1035,11 @@ func (m *model) dequeueVolume() tea.Cmd {
 func (m *model) toggleFocusedMute() tea.Cmd {
 	device, ok := m.focusedOutput()
 	if !ok || device.Output == nil || device.Output.Muted == nil {
-		m.setNotice(fmt.Sprintf("Mute unavailable for %s", device.Name), statusWarning)
+		name := device.Name
+		if !ok || name == "" {
+			name = "the focused output"
+		}
+		m.setNotice(fmt.Sprintf("Mute unavailable for %s", name), statusWarning)
 		return nil
 	}
 	m.loading = true
@@ -1131,7 +1145,7 @@ func centerBlock(content string, width int) string {
 	lines := strings.Split(content, "\n")
 	blockWidth := 0
 	for _, line := range lines {
-		blockWidth = maxInt(blockWidth, lipgloss.Width(line))
+		blockWidth = max(blockWidth, lipgloss.Width(line))
 	}
 	if blockWidth >= width {
 		return content
@@ -1176,7 +1190,7 @@ func (m model) renderMinimalView() tea.View {
 			m.appendBoundedLines(&lines, "No live output devices found.")
 		}
 	}
-	if m.height >= 6 && m.notice != "" {
+	if m.height >= 6 && (m.err != nil || m.notice != "") {
 		m.appendBoundedLines(&lines, m.renderStatusLine())
 	}
 	if m.height >= 7 {
@@ -1198,7 +1212,7 @@ func (m model) renderMinimalHelpView() tea.View {
 
 	add("? close help · q quit")
 	if m.height >= 2 {
-		add(strings.Repeat("─", maxInt(m.width, 1)))
+		add(strings.Repeat("─", max(m.width, 1)))
 	}
 	if m.height >= 3 {
 		actions := []string{"←→ focus", "Enter switch"}
@@ -1335,7 +1349,7 @@ func (m model) renderHelp() string {
 	// terminal, keep the overlay useful and bounded instead of letting the
 	// full keymap push the footer below the viewport.
 	if m.height > 0 && m.height < 16 {
-		content := "? help · q quit · Esc close"
+		content := "? close · q quit"
 		if m.height <= 10 || (m.width > 0 && m.width < 7) {
 			if m.width > 0 {
 				content = truncate(content, m.width)
@@ -1678,10 +1692,6 @@ type statusToken struct {
 	style lipgloss.Style
 }
 
-func renderStatusTokens(tokens []statusToken, width int) string {
-	return renderStatusTokensAtOffset(tokens, width, 0)
-}
-
 func renderStatusTokensAtOffset(tokens []statusToken, width, offset int) string {
 	if width <= 0 {
 		return ""
@@ -2004,18 +2014,4 @@ func truncate(value string, width int) string {
 		return value
 	}
 	return ansi.Truncate(value, width, "…")
-}
-
-func min(left, right int) int {
-	if left < right {
-		return left
-	}
-	return right
-}
-
-func maxInt(left, right int) int {
-	if left > right {
-		return left
-	}
-	return right
 }

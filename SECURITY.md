@@ -2,10 +2,8 @@
 
 Please report vulnerabilities through [GitHub's private vulnerability
 reporting](https://github.com/olujicz/macmix/security/advisories/new) for this
-repository.
+repository. Do not open a public issue for a vulnerability.
 
-GitHub's private-reporting option must be enabled before public launch. If the
-private-reporting option is unavailable, open a public issue titled `Private
-security contact requested` with no vulnerability details, and ask the
-maintainer to provide a secure private channel. Never disclose exploit details
-publicly, including in an issue.
+If private reporting is unavailable, open a public issue titled `Private
+security contact requested` with no vulnerability details, and the maintainer
+will provide a private channel.

@@ -2,24 +2,28 @@
 
 MacMix is a small, alsamixer-inspired terminal mixer for macOS. It lists
 audio outputs, lets you adjust volume, mute outputs, and switch the default
-output. MacMix talks to native Core Audio directly; `audictl` is not a runtime
-dependency.
+output. MacMix talks to Core Audio directly and needs no helper tools.
 
-## Requirements
+## Install
 
-- macOS with CGO enabled
-- Xcode Command Line Tools
-- Go 1.26
-- [`mise`](https://mise.jdx.dev/) and [`just`](https://just.systems/)
+MacMix needs macOS, Go 1.26 or later, and the Xcode Command Line Tools
+(`xcode-select --install`) for cgo.
 
-The repository pins the Go toolchain in `mise.toml`. After installing mise,
-run:
+```sh
+go install github.com/olujicz/macmix/cmd/macmix@latest
+```
+
+Then run `macmix`, or `macmix -version` to print the installed version. Make
+sure `$(go env GOPATH)/bin` is on your `PATH`.
+
+## Build from source
+
+Development uses [`mise`](https://mise.jdx.dev/) for the pinned Go toolchain
+and [`just`](https://just.systems/) for tasks:
 
 ```sh
 mise install
 ```
-
-## Build, install, and test
 
 From the repository root:
 
@@ -82,6 +86,10 @@ switches, and devices being plugged in. A background refresh waits while an
 initial load, queued volume write, or other output action is pending, so it
 does not overwrite the optimistic preview. Volume changes are coalesced per
 output and focus remains responsive while a write is in flight.
+
+On outputs with per-channel volume only, MacMix moves the loudest channel to
+the new level and scales the others with it, so a left/right balance set in
+Audio MIDI Setup is kept. Taking every channel to 0% loses that balance.
 
 Fixed-level outputs remain visible. Volume and mute availability are
 independent: when Core Audio does not expose software volume, MacMix shows the

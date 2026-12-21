@@ -14,6 +14,6 @@ Does this change rendering, keyboard controls, mouse controls, layout, or help? 
 
 Does this change touch real audio state or live Core Audio tests? Describe how it is kept opt-in and safe.
 
-## Runtime dependency check
+## Runtime check
 
-- [ ] The normal runtime path does not add or require `audictl`.
+- [ ] The normal runtime path does not shell out to external commands.
