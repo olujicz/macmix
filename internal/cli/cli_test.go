@@ -298,6 +298,23 @@ func TestStatusAndList(t *testing.T) {
 	}
 }
 
+func TestDeviceNamesCannotEscapeTheTerminal(t *testing.T) {
+	csi := string(rune(0x9b)) // the one-byte C1 form of ESC [
+	f := newFake()
+	f.devices[1].Name = "Evil\x1b]0;pwned\x07\nPods" + csi + "2J"
+	for _, args := range [][]string{{"list"}, {"list", "--names"}, {"status", "-d", "evil"}, {"use", "pro"}} {
+		_, stdout, stderr := run(t, f, args...)
+		for _, text := range []string{stdout, stderr} {
+			if strings.ContainsAny(text, "\x1b\x07"+csi) || strings.Contains(text, "Evil\n") {
+				t.Fatalf("%v leaked a control character: %q", args, text)
+			}
+		}
+	}
+	if _, stdout, _ := run(t, f, "status", "-d", "evil pods"); !strings.HasPrefix(stdout, "Evil]0;pwnedPods2J") {
+		t.Fatalf("cleaned name did not match: %q", stdout)
+	}
+}
+
 func TestJSON(t *testing.T) {
 	_, stdout, _ := run(t, newFake(), "--json")
 	var item deviceJSON
