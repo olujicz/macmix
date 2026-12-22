@@ -591,7 +591,7 @@ int macmix_set_volume(
 	// left/right balance set elsewhere (e.g. Audio MIDI Setup) survives the
 	// change. A main volume has no balance to keep, so it is not read first: its
 	// level stays 0 here, which macmix_balanced_level turns into the target.
-	size_t capacity = (size_t)channels + 1;
+	size_t capacity = last >= first ? (size_t)(last - first) + 1 : 1;
 	UInt32 *elements = calloc(capacity, sizeof(UInt32));
 	Float32 *levels = calloc(capacity, sizeof(Float32));
 	if (elements == NULL || levels == NULL) {
