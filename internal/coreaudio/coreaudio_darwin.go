@@ -253,6 +253,24 @@ static OSStatus macmix_read_alive(AudioDeviceID device, int *alive) {
 	return status;
 }
 
+static bool macmix_is_writable(
+		AudioObjectID object, AudioObjectPropertyAddress address) {
+	return macmix_has_property(object, address) &&
+		macmix_is_settable(object, address);
+}
+
+// macmix_control_range picks the elements that control an output: the main one
+// when it is writable, and otherwise every channel. macmix_set_volume and
+// macmix_set_mute write by the same rule, so what is read is what a write
+// changes. Channels that are not writable are skipped by the caller.
+static void macmix_control_range(
+		bool main_writable, int channels, UInt32 *first, UInt32 *last) {
+	*first = main_writable ? kAudioObjectPropertyElementMain : 1;
+	*last = main_writable ? kAudioObjectPropertyElementMain : (UInt32)channels;
+}
+
+// macmix_read_volume reads the main volume or, when the channels are what can
+// be changed, the loudest channel, which macmix_set_volume moves to its target.
 static OSStatus macmix_read_volume(
 		AudioDeviceID device,
 		int channels,
@@ -263,13 +281,16 @@ static OSStatus macmix_read_volume(
 		kAudioDevicePropertyVolumeScalar,
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
+	UInt32 first = 0;
+	UInt32 last = 0;
 	*has_property = 0;
 	*settable = 0;
-	bool has_main = false;
 
-	for (UInt32 element = 0; element <= (UInt32)channels; element++) {
+	macmix_control_range(
+		macmix_is_writable(device, address), channels, &first, &last);
+	for (UInt32 element = first; element <= last; element++) {
 		address.mElement = element;
-		if (!macmix_has_property(device, address)) {
+		if (!macmix_is_writable(device, address)) {
 			continue;
 		}
 		Float32 scalar = 0;
@@ -279,28 +300,17 @@ static OSStatus macmix_read_volume(
 		if (status != noErr) {
 			return status;
 		}
-		// The main element is the device's volume. Without one, report the
-		// loudest channel, which is the channel macmix_set_volume targets.
-		if (!*has_property) {
-			*value = scalar;
-			*has_property = 1;
-		} else if (element != kAudioObjectPropertyElementMain &&
-				!has_main && scalar > *value) {
+		if (!*has_property || scalar > *value) {
 			*value = scalar;
 		}
-		if (element == kAudioObjectPropertyElementMain) {
-			has_main = true;
-		}
-		if (macmix_is_settable(device, address)) {
-			*settable = 1;
-		}
+		*has_property = 1;
+		*settable = 1;
 	}
 	return noErr;
 }
 
-// macmix_read_mute counts the output's mute controls and how many are on. The
-// main element is the device's mute. Without one, every writable channel
-// counts, because those are the ones macmix_set_mute writes.
+// macmix_read_mute counts the output's writable mute controls and how many of
+// them are on.
 static OSStatus macmix_read_mute(
 		AudioDeviceID device,
 		int channels,
@@ -311,23 +321,17 @@ static OSStatus macmix_read_mute(
 		kAudioDevicePropertyMute,
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
+	UInt32 first = 0;
+	UInt32 last = 0;
 	*controls = 0;
 	*muted_controls = 0;
 	*settable = 0;
-	bool has_main = false;
 
-	for (UInt32 element = 0; element <= (UInt32)channels; element++) {
+	macmix_control_range(
+		macmix_is_writable(device, address), channels, &first, &last);
+	for (UInt32 element = first; element <= last; element++) {
 		address.mElement = element;
-		if (!macmix_has_property(device, address)) {
-			continue;
-		}
-		bool writable = macmix_is_settable(device, address);
-		if (writable) {
-			*settable = 1;
-		}
-		if (element == kAudioObjectPropertyElementMain) {
-			has_main = true;
-		} else if (has_main || !writable) {
+		if (!macmix_is_writable(device, address)) {
 			continue;
 		}
 		UInt32 muted = 0;
@@ -341,6 +345,7 @@ static OSStatus macmix_read_mute(
 		if (muted != 0) {
 			(*muted_controls)++;
 		}
+		*settable = 1;
 	}
 	return noErr;
 }
@@ -846,12 +851,18 @@ func allMuted(muted, controls int) bool {
 	return controls > 0 && muted == controls
 }
 
-// countDeviceIDs and countChannels expose the size checks on Core Audio's
-// answers to the tests, which cannot use cgo themselves.
+// countDeviceIDs, controlRange and countChannels expose C helpers to the
+// tests, which cannot use cgo themselves.
 func countDeviceIDs(capacity, returned uint32) (int, bool) {
 	var count C.uint32_t
 	status := C.macmix_count_ids(C.UInt32(capacity), C.UInt32(returned), &count)
 	return int(count), status == C.noErr
+}
+
+func controlRange(mainWritable bool, channels int) (first, last uint32) {
+	var from, to C.UInt32
+	C.macmix_control_range(C.bool(mainWritable), C.int(channels), &from, &to)
+	return uint32(from), uint32(to)
 }
 
 func countChannels(bufferList []byte) (int, bool) {
@@ -908,10 +919,11 @@ func takeCoreAudioError(operation string, message *C.char) error {
 			C.macmix_free_error(message)
 		}
 	}()
-	// The C message names the operation and carries the real OSStatus.
+	// The C message names the operation and carries the real OSStatus. It can
+	// quote a UID, which is as untrusted as a device name.
 	if message != nil {
 		if text := C.GoString(message); text != "" {
-			return errors.New(text)
+			return errors.New(audio.PrintableName(text))
 		}
 	}
 	return fmt.Errorf("%s failed", operation)

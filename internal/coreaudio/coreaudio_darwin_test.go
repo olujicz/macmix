@@ -140,6 +140,34 @@ func TestChannelCountStaysInsideTheReturnedBufferList(t *testing.T) {
 	}
 }
 
+// A device's owner can choose its UID, and errors end up on the terminal.
+func TestErrorsNeverCarryControlCharactersFromAUID(t *testing.T) {
+	err := (coreAudioBackend{}).SetVolume(context.Background(), "macmix-invalid\x1b]0;pwned\x07", 50)
+	if err == nil {
+		t.Fatal("SetVolume returned nil error for an unknown UID")
+	}
+	if strings.ContainsAny(err.Error(), "\x1b\x07") || !strings.Contains(err.Error(), "macmix-invalid") {
+		t.Fatalf("error = %q, want the UID without its control characters", err)
+	}
+}
+
+// Volume and mute are read from the controls a write would change: the main
+// one when it is writable, and otherwise the channels.
+func TestReadsUseTheControlsThatWritesChange(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mainWritable bool
+		first, last  uint32
+	}{
+		{name: "writable main", mainWritable: true, first: 0, last: 0},
+		{name: "read-only or missing main", mainWritable: false, first: 1, last: 2},
+	} {
+		if first, last := controlRange(tc.mainWritable, 2); first != tc.first || last != tc.last {
+			t.Errorf("%s: controlRange = %d to %d, want %d to %d", tc.name, first, last, tc.first, tc.last)
+		}
+	}
+}
+
 func TestOutputIsMutedOnlyWhenEveryControlIs(t *testing.T) {
 	for _, tc := range []struct {
 		muted, controls int
