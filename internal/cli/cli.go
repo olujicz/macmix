@@ -85,9 +85,14 @@ func (r *runner) run(args []string) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case r.help:
+	if r.help {
 		return r.printHelp()
+	}
+	if r.quiet {
+		// Errors go to stderr, so they still print.
+		r.out = io.Discard
+	}
+	switch {
 	case r.version:
 		return r.printVersion()
 	case len(positional) == 0:

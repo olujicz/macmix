@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -169,17 +170,35 @@ func TestMuteIsIdempotent(t *testing.T) {
 	f := newFake()
 	run(t, f, "mute")
 	run(t, f, "mute")
-	if !mutedOfUID(f, "mbp") || len(f.calls) != 1 {
-		t.Fatalf("muted=%v calls=%v", mutedOfUID(f, "mbp"), f.calls)
+	if !mutedOfUID(f, "mbp") {
+		t.Fatalf("mute twice left the output unmuted; calls=%v", f.calls)
 	}
 	run(t, f, "unmute")
 	run(t, f, "unmute")
-	if mutedOfUID(f, "mbp") || len(f.calls) != 2 {
-		t.Fatalf("muted=%v calls=%v", mutedOfUID(f, "mbp"), f.calls)
+	if mutedOfUID(f, "mbp") {
+		t.Fatalf("unmute twice left the output muted; calls=%v", f.calls)
 	}
 	run(t, f, "toggle")
 	if !mutedOfUID(f, "mbp") {
 		t.Fatal("toggle did not mute")
+	}
+}
+
+// An output without a main mute control can have only some channels muted. It
+// reads as one state, so matching that state does not prove every channel is
+// there: mute and unmute must reach the backend either way.
+func TestMuteAndUnmuteWriteEvenWhenTheStateAlreadyMatches(t *testing.T) {
+	for command, uid := range map[string]string{"unmute": "mbp", "mute": "pods"} {
+		t.Run(command, func(t *testing.T) {
+			f := newFake()
+			want := "mute " + uid + " " + strconv.FormatBool(command == "mute")
+			if code, _, stderr := run(t, f, command, "-d", uid); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if len(f.calls) != 1 || f.calls[0] != want {
+				t.Fatalf("calls = %v, want [%s]", f.calls, want)
+			}
+		})
 	}
 }
 
@@ -235,6 +254,38 @@ func TestUseFindsOutputs(t *testing.T) {
 	}
 }
 
+func TestOutputsSharingANameMustBePickedByNumberOrUID(t *testing.T) {
+	twins := func() *fakeBackend {
+		f := newFake()
+		f.devices[2].Name = "MacBook Pro Speakers"
+		return f
+	}
+
+	f := twins()
+	code, _, stderr := run(t, f, "use", "macbook pro speakers")
+	if code != exitUsage || !strings.Contains(stderr, "outputs 1 and 3 are both named") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("an ambiguous name still wrote: %v", f.calls)
+	}
+
+	for _, query := range []string{"3", "tv"} {
+		f := twins()
+		if code, _, stderr := run(t, f, "use", query); code != 0 || !f.find("tv").IsDefaultOutput {
+			t.Fatalf("use %s: exit %d, stderr %q, calls %v", query, code, stderr, f.calls)
+		}
+	}
+}
+
+func TestExactUIDBeatsAnotherOutputsName(t *testing.T) {
+	f := newFake()
+	f.devices[1].Name = "tv" // listed before the output whose UID is "tv"
+	if code, _, stderr := run(t, f, "use", "tv"); code != 0 || !f.find("tv").IsDefaultOutput {
+		t.Fatalf("exit %d, stderr %q, calls %v", code, stderr, f.calls)
+	}
+}
+
 func TestUseAlreadyDefaultDoesNotWrite(t *testing.T) {
 	f := newFake()
 	if code, _, _ := run(t, f, "use", "macbook"); code != 0 || len(f.calls) != 0 {
@@ -255,6 +306,8 @@ func TestUsageErrors(t *testing.T) {
 		"typo":            {[]string{"volme"}, `Did you mean "volume"?`},
 		"bad level":       {[]string{"volume", "loud"}, "is not a volume"},
 		"too loud":        {[]string{"volume", "150"}, "is not a volume"},
+		"empty level":     {[]string{"volume", ""}, "is not a volume"},
+		"empty step":      {[]string{"up", ""}, "is not a volume"},
 		"unknown flag":    {[]string{"up", "--fast"}, "unknown flag"},
 		"extra args":      {[]string{"mute", "now"}, "takes no arguments"},
 		"device no value": {[]string{"up", "-d"}, "needs an output name"},
@@ -370,9 +423,72 @@ func TestJSON(t *testing.T) {
 }
 
 func TestQuietPrintsNothing(t *testing.T) {
-	code, stdout, _ := run(t, newFake(), "up", "-q")
-	if code != 0 || stdout != "" {
-		t.Fatalf("exit %d, %q", code, stdout)
+	for _, args := range [][]string{
+		{"up", "-q"},
+		{"status", "-q"},
+		{"volume", "-q"},
+		{"volume", "-q", "--json"},
+		{"list", "-q"},
+		{"list", "-q", "--names"},
+		{"list", "-q", "--json"},
+		{"version", "-q"},
+	} {
+		if code, stdout, stderr := run(t, newFake(), args...); code != 0 || stdout != "" || stderr != "" {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestQuietStillPrintsErrorsAndHelp(t *testing.T) {
+	if code, _, stderr := run(t, newFake(), "volume", "-q", "-d", "tv"); code != exitError || !strings.Contains(stderr, "fixed volume") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if _, stdout, _ := run(t, newFake(), "-q", "--help"); !strings.Contains(stdout, "use <output>") {
+		t.Fatalf("help = %q", stdout)
+	}
+}
+
+func TestCompletionScriptsOfferNames(t *testing.T) {
+	for shell, want := range map[string]string{"fish": "-l names", "zsh": "'--names[", "bash": "--names"} {
+		script := ""
+		_, script, _ = run(t, newFake(), "completion", shell)
+		found := false
+		for line := range strings.Lines(script) {
+			// Every script also calls "macmix list --names" to fill in outputs.
+			if strings.Contains(line, want) && !strings.Contains(line, "macmix list") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s completion does not offer --names", shell)
+		}
+	}
+}
+
+// The script is loaded the way its own comment and the README say to.
+func TestBashCompletionLoadsAndCompletes(t *testing.T) {
+	bash, err := exec.LookPath("/bin/bash")
+	if err != nil {
+		t.Skip("no /bin/bash on this host")
+	}
+	_, script, _ := run(t, newFake(), "completion", "bash")
+	if !strings.Contains(script, `eval "$(macmix completion bash)"`) {
+		t.Error("the bash script does not document the eval form, the only one bash 3.2 can load")
+	}
+	for line, want := range map[string]string{
+		"macmix vol":      "volume",
+		"macmix list --n": "--names",
+		"macmix up --n":   "",
+	} {
+		words := strings.Fields(line)
+		test := `eval "$1"; shift; COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); _macmix; echo "${COMPREPLY[*]}"`
+		out, err := exec.Command(bash, append([]string{"--norc", "-c", test, "bash", script}, words...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v: %s", line, err, out)
+		}
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("completing %q = %q, want %q", line, got, want)
+		}
 	}
 }
 

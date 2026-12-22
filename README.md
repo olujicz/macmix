@@ -154,8 +154,8 @@ The exit status tells a script what happened:
 - **2**: the command line is wrong, such as a typo, a bad level, or an output
   name that fits no output or several.
 
-With `--quiet`, a command that works prints nothing, which suits hotkey
-tools. Errors still print.
+With `--quiet`, any command that works prints nothing, even `list` and
+`volume`, which suits hotkey tools. Errors still print.
 
 Hotkey tools such as Hammerspoon, skhd, or Shortcuts don't read your shell's
 `PATH`, so give them the full path to the binary. `command -v macmix` prints
@@ -177,10 +177,11 @@ right now.
 macmix completion fish > ~/.config/fish/completions/macmix.fish
 
 # zsh: add to ~/.zshrc
+autoload -Uz compinit && compinit   # skip if your ~/.zshrc already runs compinit
 source <(macmix completion zsh)
 
-# bash: add to ~/.bashrc
-source <(macmix completion bash)
+# bash: add to ~/.bashrc, or to ~/.bash_profile for the macOS Terminal
+eval "$(macmix completion bash)"
 ```
 
 After you update MacMix, run the fish command again so new commands appear.

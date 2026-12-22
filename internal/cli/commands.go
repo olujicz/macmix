@@ -43,8 +43,9 @@ func (r *runner) target() (audio.Device, error) {
 }
 
 // findOutput resolves what a person typed to one output. It accepts the
-// number from "macmix list", the exact name or UID, or words that all appear
-// in exactly one name, so "airpods" or "pro speak" is enough.
+// number from "macmix list", the exact UID or name, or words that all appear
+// in exactly one name, so "airpods" or "pro speak" is enough. Two outputs can
+// share a name, so a name that fits several is an error, never a guess.
 func findOutput(outputs []audio.Device, query string) (audio.Device, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -57,9 +58,21 @@ func findOutput(outputs []audio.Device, query string) (audio.Device, error) {
 		return audio.Device{}, usagef("there is no output %d. Pick 1 to %d from 'macmix list'", n, len(outputs))
 	}
 	for _, device := range outputs {
-		if device.UID == query || strings.EqualFold(device.Name, query) {
+		if device.UID == query {
 			return device, nil
 		}
+	}
+	var named []int
+	for i, device := range outputs {
+		if strings.EqualFold(device.Name, query) {
+			named = append(named, i)
+		}
+	}
+	if len(named) == 1 {
+		return outputs[named[0]], nil
+	}
+	if len(named) > 1 {
+		return audio.Device{}, sharedNameError(query, named)
 	}
 
 	words := strings.Fields(normalize(query))
@@ -89,6 +102,22 @@ func findOutput(outputs []audio.Device, query string) (audio.Device, error) {
 	}
 	return audio.Device{}, usagef("%q matches %s. Be more specific, or use the number from 'macmix list'",
 		query, strings.Join(names, ", "))
+}
+
+// sharedNameError lists the numbers of the outputs at indexes, which all have
+// the same name.
+func sharedNameError(name string, indexes []int) error {
+	numbers := make([]string, len(indexes))
+	for i, index := range indexes {
+		numbers[i] = strconv.Itoa(index + 1)
+	}
+	last := len(numbers) - 1
+	quantifier := "both"
+	if len(numbers) > 2 {
+		quantifier = "all"
+	}
+	return usagef("outputs %s and %s are %s named %q. Use the number from 'macmix list'",
+		strings.Join(numbers[:last], ", "), numbers[last], quantifier, name)
 }
 
 // normalize folds case and the typographic apostrophe macOS puts in names
@@ -189,7 +218,7 @@ func (r *runner) volume(args []string) error {
 	}
 
 	arg := args[0]
-	if arg[0] == '+' || arg[0] == '-' {
+	if strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, "-") {
 		delta, err := parsePercent(arg[1:])
 		if err != nil {
 			return err
@@ -277,8 +306,9 @@ func (r *runner) unmute(args []string) error { return r.setMute("unmute", args, 
 func (r *runner) toggle(args []string) error { return r.setMute("toggle", args, muteToggle) }
 
 // setMute writes the wanted state, never a toggle, so "macmix mute" leaves
-// the output muted even if its state changed after it was read. It skips the
-// write when the output is already in the wanted state.
+// the output muted even if its state changed after it was read. It writes even
+// when the state it read already matches: an output can have only some of its
+// channels muted, which that one state cannot show.
 func (r *runner) setMute(name string, args []string, change muteChange) error {
 	if err := noArgs(name, args); err != nil {
 		return err
@@ -292,12 +322,10 @@ func (r *runner) setMute(name string, args []string, change muteChange) error {
 		return fmt.Errorf("%s cannot be muted from software", device.Name)
 	}
 	want := change == muteOn || (change == muteToggle && !muted)
-	if want != muted {
-		if err := r.backend.SetMute(r.ctx, device.UID, want); err != nil {
-			return fmt.Errorf("could not %s %s: %w", name, device.Name, err)
-		}
-		device.Output.Muted = &want
+	if err := r.backend.SetMute(r.ctx, device.UID, want); err != nil {
+		return fmt.Errorf("could not %s %s: %w", name, device.Name, err)
 	}
+	device.Output.Muted = &want
 	return r.report(device)
 }
 
@@ -360,10 +388,7 @@ func (r *runner) writeJSON(value any) error {
 
 // report prints the state of one output after a command.
 func (r *runner) report(device audio.Device) error {
-	switch {
-	case r.quiet:
-		return nil
-	case r.json:
+	if r.json {
 		return r.writeJSON(toJSON(0, device))
 	}
 	fmt.Fprintln(r.out, r.deviceLine(device, 0))

@@ -47,6 +47,7 @@ complete -c macmix -n '__fish_seen_subcommand_from use switch' -a '(macmix list 
 complete -c macmix -n '__fish_seen_subcommand_from volume vol' -a 'up down max'
 complete -c macmix -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 
+complete -c macmix -n '__fish_seen_subcommand_from list ls outputs' -l names -d 'Print only the names'
 complete -c macmix -s d -l device -x -a '(macmix list --names 2>/dev/null)' -d 'Act on another output'
 complete -c macmix -s j -l json -d 'Print JSON'
 complete -c macmix -s q -l quiet -d 'Print nothing when it works'
@@ -57,7 +58,7 @@ complete -c macmix -s v -l version -d 'Print the version'
 const zshCompletion = `#compdef macmix
 # macmix completion for zsh. Install with:
 #   macmix completion zsh > "${fpath[1]}/_macmix"
-# or add to ~/.zshrc:
+# or add to ~/.zshrc, after the line that runs compinit:
 #   source <(macmix completion zsh)
 
 _macmix_outputs() {
@@ -87,6 +88,7 @@ _macmix() {
     '(-d --device)'{-d,--device}'[act on another output]:output:_macmix_outputs' \
     '(-j --json)'{-j,--json}'[print JSON]' \
     '(-q --quiet)'{-q,--quiet}'[print nothing when it works]' \
+    '--names[with list, print only the names]' \
     '(-h --help)'{-h,--help}'[show help]' \
     '(-v --version)'{-v,--version}'[print the version]' \
     '1:command:->command' \
@@ -111,7 +113,8 @@ fi
 `
 
 const bashCompletion = `# macmix completion for bash. Add to ~/.bashrc:
-#   source <(macmix completion bash)
+#   eval "$(macmix completion bash)"
+# The bash 3.2 that comes with macOS cannot load it with source <(...).
 _macmix() {
   local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
   local IFS=$'\n'
@@ -134,7 +137,10 @@ _macmix() {
       return ;;
   esac
   if [[ $cur == -* ]]; then
-    COMPREPLY=($(compgen -W $'--device\n--json\n--quiet\n--help\n--version' -- "$cur"))
+    case ${COMP_WORDS[1]} in
+      list|ls|outputs) COMPREPLY=($(compgen -W '--names' -- "$cur")) ;;
+    esac
+    COMPREPLY+=($(compgen -W $'--device\n--json\n--quiet\n--help\n--version' -- "$cur"))
   elif [[ $COMP_CWORD -eq 1 ]]; then
     COMPREPLY=($(compgen -W $'status\nlist\nvolume\nup\ndown\nmute\nunmute\ntoggle\nuse\ncompletion\nhelp\nversion' -- "$cur"))
   fi
