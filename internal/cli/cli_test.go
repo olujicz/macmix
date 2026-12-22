@@ -103,12 +103,12 @@ func run(t *testing.T, f *fakeBackend, args ...string) (code int, stdout, stderr
 }
 
 func volumeOfUID(f *fakeBackend, uid string) int {
-	v, _ := volumeOf(*f.find(uid))
+	v, _ := f.find(uid).Volume()
 	return v
 }
 
 func mutedOfUID(f *fakeBackend, uid string) bool {
-	m, _ := mutedOf(*f.find(uid))
+	m, _ := f.find(uid).Muted()
 	return m
 }
 

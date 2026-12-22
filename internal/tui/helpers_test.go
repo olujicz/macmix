@@ -130,6 +130,15 @@ func update(t *testing.T, m model, msgs ...tea.Msg) (model, tea.Cmd) {
 	return m, cmd
 }
 
+// shownPercent is the volume a device shows, or -1 when it has none.
+func shownPercent(device audio.Device) int {
+	percent, ok := device.Volume()
+	if !ok {
+		return -1
+	}
+	return percent
+}
+
 // keyPress is a press of a named key such as tea.KeyUp.
 func keyPress(code rune) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: code}

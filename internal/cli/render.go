@@ -43,11 +43,11 @@ func (r *runner) deviceLine(device audio.Device, nameWidth int) string {
 		name = r.style.bold.Render(name)
 	}
 
-	percent, ok := volumeOf(device)
+	percent, ok := device.Volume()
 	if !ok {
 		return name + "  " + r.style.dim.Render("fixed volume")
 	}
-	muted, _ := mutedOf(device)
+	muted, _ := device.Muted()
 	line := fmt.Sprintf("%s  %s %4s", name, r.bar(percent, muted), fmt.Sprintf("%d%%", percent))
 	if muted {
 		line += "  " + r.style.muted.Render("muted")

@@ -25,17 +25,6 @@ func TestVisibleOutputsKeepsLiveOutputDevicesOnly(t *testing.T) {
 	}
 }
 
-func TestVolumePercentRoundsScalarVolume(t *testing.T) {
-	volume := 0.335
-	if got := volumePercent(&volume); got != 34 {
-		t.Fatalf("volumePercent(0.335) = %d, want 34", got)
-	}
-
-	if got := volumePercent(nil); got != -1 {
-		t.Fatalf("volumePercent(nil) = %d, want -1", got)
-	}
-}
-
 func TestAdjustVolumeClampsToSystemVolumeBounds(t *testing.T) {
 	for _, test := range []struct {
 		start float64
@@ -50,7 +39,7 @@ func TestAdjustVolumeClampsToSystemVolumeBounds(t *testing.T) {
 			devices: []audio.Device{output("speakers", vol(test.start))},
 		}
 		m.adjustFocusedVolume(test.delta)
-		if got := volumePercent(m.devices[0].Output.Volume); got != test.want {
+		if got := shownPercent(m.devices[0]); got != test.want {
 			t.Errorf("%v%% %+d = %d%%, want %d%%", test.start*100, test.delta, got, test.want)
 		}
 	}
@@ -327,12 +316,12 @@ func TestFailedVolumeActionRestoresTheOptimisticPreview(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("volume adjustment returned no command")
 	}
-	if got := volumePercent(m.devices[0].Output.Volume); got != 55 {
+	if got := shownPercent(m.devices[0]); got != 55 {
 		t.Fatalf("optimistic volume = %d%%, want 55%% before completion", got)
 	}
 
 	failed, recovery := update(t, m, cmd().(actionMsg))
-	if got := volumePercent(failed.devices[0].Output.Volume); got != 50 {
+	if got := shownPercent(failed.devices[0]); got != 50 {
 		t.Fatalf("volume after failed action = %d%%, want rollback to 50%%", got)
 	}
 	if len(failed.queued) != 0 {
@@ -367,7 +356,7 @@ func TestFailedVolumeActionKeepsLaterQueuedEdits(t *testing.T) {
 	if len(failed.queued) != 1 || failed.queued[0].percent != 60 {
 		t.Fatalf("queued volume after failure = %#v, want retained 60%% edit", failed.queued)
 	}
-	if got := volumePercent(failed.devices[0].Output.Volume); got != 50 {
+	if got := shownPercent(failed.devices[0]); got != 50 {
 		t.Fatalf("volume after failed action = %d%%, want rollback to 50%%", got)
 	}
 }
@@ -407,7 +396,7 @@ func TestVolumeKeysStayResponsiveWhileBackendCallIsInFlight(t *testing.T) {
 	if len(queued.queued) != 1 || queued.queued[0].percent != 55 || queued.queued[0].uid != "speakers" {
 		t.Fatalf("queued volume = %#v, want a coalesced 55%% request for speakers", queued.queued)
 	}
-	if got := volumePercent(queued.devices[0].Output.Volume); got != 55 {
+	if got := shownPercent(queued.devices[0]); got != 55 {
 		t.Fatalf("previewed volume = %d%%, want the optimistic 55%%", got)
 	}
 
@@ -491,7 +480,7 @@ func TestRefreshReappliesQueuedVolumeBeforeFlushingIt(t *testing.T) {
 	}
 
 	refreshed, cmd := update(t, m, devicesMsg{devices: []audio.Device{output("speakers", alive(), vol(0.5))}})
-	if got := volumePercent(refreshed.devices[0].Output.Volume); got != 60 {
+	if got := shownPercent(refreshed.devices[0]); got != 60 {
 		t.Fatalf("volume after refresh = %d%%, want queued 60%% preview", got)
 	}
 	if cmd == nil {

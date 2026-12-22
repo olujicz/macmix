@@ -193,22 +193,11 @@ func (m *model) setNotice(message string, level statusLevel) {
 	m.level = level
 }
 
-// volumePercent is a volume as a whole percentage, or -1 when there is none.
-func volumePercent(volume *float64) int {
-	percent, ok := audio.Percent(volume)
-	if !ok {
-		return -1
-	}
-	return percent
-}
-
 // percentLabel is the volume text shown for an output, such as "45%", or
 // "n/a" for a fixed-level output.
 func percentLabel(device audio.Device) string {
-	if device.Output != nil {
-		if percent, ok := audio.Percent(device.Output.Volume); ok {
-			return strconv.Itoa(percent) + "%"
-		}
+	if percent, ok := device.Volume(); ok {
+		return strconv.Itoa(percent) + "%"
 	}
 	return "n/a"
 }
@@ -696,12 +685,12 @@ func (m *model) setFocusedVolume(target int) tea.Cmd {
 
 func (m *model) applyFocusedVolume(next func(current int) int) tea.Cmd {
 	device, ok := m.focusedOutput()
-	if !ok || device.Output == nil {
+	if !ok {
 		m.setNotice("Volume unavailable for the focused output", statusWarning)
 		return nil
 	}
-	current := volumePercent(device.Output.Volume)
-	if current < 0 {
+	current, ok := device.Volume()
+	if !ok {
 		m.setNotice("Volume unavailable for "+device.Name, statusWarning)
 		return nil
 	}
@@ -730,14 +719,14 @@ func (m *model) applyFocusedVolume(next func(current int) int) tea.Cmd {
 // next refresh replaces it with whatever Core Audio actually reports.
 func (m *model) previewFocusedVolume(percent int) {
 	device, ok := m.focusedOutput()
-	if !ok || device.Output == nil || device.Output.Volume == nil {
+	if !ok || !hasSoftwareVolume(device) {
 		return
 	}
 	m.devices[m.selected] = withVolume(device, float64(percent)/100)
 }
 
 func (m *model) rememberVolumeBaseline(device audio.Device) {
-	if device.Output == nil || device.Output.Volume == nil {
+	if !hasSoftwareVolume(device) {
 		return
 	}
 	if m.volumeBaselines == nil {
@@ -786,7 +775,7 @@ func (m *model) reapplyPendingVolumes() {
 	}
 	for index, device := range m.devices {
 		target, ok := targets[device.UID]
-		if !ok || device.Output == nil || device.Output.Volume == nil {
+		if !ok || !hasSoftwareVolume(device) {
 			continue
 		}
 		m.devices[index] = withVolume(device, float64(target)/100)
@@ -832,7 +821,7 @@ func (m *model) restoreOptimisticMute() {
 		return
 	}
 	for index, device := range m.devices {
-		if device.UID != m.optimisticMute.uid || device.Output == nil || device.Output.Muted == nil {
+		if _, ok := device.Muted(); !ok || device.UID != m.optimisticMute.uid {
 			continue
 		}
 		m.devices[index] = withMuted(device, m.optimisticMute.previous)
@@ -901,19 +890,18 @@ func (m *model) runAction(action queuedAction) tea.Cmd {
 // before Core Audio confirms it.
 func (m *model) toggleMuteAt(index int) tea.Cmd {
 	var device audio.Device
-	ok := index >= 0 && index < len(m.devices)
-	if ok {
+	if index >= 0 && index < len(m.devices) {
 		device = m.devices[index]
 	}
-	if !ok || device.Output == nil || device.Output.Muted == nil {
+	previous, ok := device.Muted()
+	if !ok {
 		name := device.Name
-		if !ok || name == "" {
+		if name == "" {
 			name = "the focused output"
 		}
 		m.setNotice("Mute unavailable for "+name, statusWarning)
 		return nil
 	}
-	previous := *device.Output.Muted
 	m.optimisticMute = &muteBaseline{uid: device.UID, previous: previous}
 	m.devices[index] = withMuted(device, !previous)
 

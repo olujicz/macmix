@@ -706,7 +706,7 @@ func TestDragNeverMovesToAnotherOutput(t *testing.T) {
 
 			m, cmd := update(t, m, tea.MouseMotionMsg{X: left + width/2, Y: barTop + barRows - 1, Button: tea.MouseLeft})
 			focused, _ := m.focusedOutput()
-			if got := volumePercent(focused.Output.Volume); got != 50 {
+			if got := shownPercent(focused); got != 50 {
 				t.Errorf("drag moved %s to %d%%, want it left at 50%%", focused.Name, got)
 			}
 			if cmd != nil || len(m.queued) > 0 {
@@ -756,7 +756,7 @@ func TestMouseClickOnFocusedBarSetsVolumeAndDragScrubs(t *testing.T) {
 
 	// Dragging to the bottom row scrubs volume to 0%.
 	m, _ = update(t, m, tea.MouseMotionMsg{X: secondColumn, Y: barTop + barRows - 1, Button: tea.MouseLeft})
-	if got := volumePercent(m.devices[1].Output.Volume); got != 0 {
+	if got := shownPercent(m.devices[1]); got != 0 {
 		t.Fatalf("dragged preview volume = %d%%, want 0%%", got)
 	}
 
@@ -765,7 +765,7 @@ func TestMouseClickOnFocusedBarSetsVolumeAndDragScrubs(t *testing.T) {
 		tea.MouseReleaseMsg{Button: tea.MouseLeft},
 		tea.MouseMotionMsg{X: secondColumn, Y: barTop, Button: tea.MouseLeft},
 	)
-	if got := volumePercent(m.devices[1].Output.Volume); got != 0 {
+	if got := shownPercent(m.devices[1]); got != 0 {
 		t.Fatalf("post-release motion volume = %d%%, want unchanged 0%%", got)
 	}
 }

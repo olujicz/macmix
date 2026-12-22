@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,16 +13,10 @@ import (
 )
 
 func TestVerticalBarFillsFromBottom(t *testing.T) {
-	got := verticalBar(50, 4)
-	want := []bool{false, false, true, true}
-
-	if len(got) != len(want) {
-		t.Fatalf("verticalBar() returned %d rows, want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("verticalBar()[%d] = %t, want %t", i, got[i], want[i])
-		}
+	got := verticalBarFill(50, 4)
+	want := []int{0, 0, barFillLevels, barFillLevels}
+	if !slices.Equal(got, want) {
+		t.Fatalf("verticalBarFill(50, 4) = %v, want %v", got, want)
 	}
 }
 
@@ -240,9 +235,8 @@ func TestMutedPartialRowIsNotBrighterThanTheFillBelowIt(t *testing.T) {
 	}
 
 	// 27% of a 16-row bar lands mid-row, which is what exposed this.
-	volume := 0.27
-	device := named("", vol(volume), withMute(true))
-	fills := verticalBarFill(volumePercent(&volume), maxBarHeight)
+	device := named("", vol(0.27), withMute(true))
+	fills := verticalBarFill(shownPercent(device), maxBarHeight)
 	partialRow := -1
 	for row, fill := range fills {
 		if fill > 0 && fill < barFillLevels {

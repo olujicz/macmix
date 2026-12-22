@@ -172,9 +172,9 @@ func (m model) activeKeyMap() keyMap {
 		}
 	}
 
-	if device.Output == nil || device.Output.Muted == nil {
+	if muted, ok := device.Muted(); !ok {
 		k.Mute.Unbind()
-	} else if *device.Output.Muted {
+	} else if muted {
 		k.Mute.SetHelp("m", "unmute")
 	}
 

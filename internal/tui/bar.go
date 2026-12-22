@@ -34,15 +34,6 @@ func verticalBarFill(percent, height int) []int {
 	return rows
 }
 
-func verticalBar(percent, height int) []bool {
-	fills := verticalBarFill(percent, height)
-	rows := make([]bool, len(fills))
-	for index, fill := range fills {
-		rows[index] = fill > 0
-	}
-	return rows
-}
-
 // barPartialGlyphs are the partial-height blocks for fills 1 to
 // barFillLevels-1. They fill a cell from its bottom edge upwards.
 const barPartialGlyphs = "▁▂▃▄▅▆▇"
@@ -115,14 +106,11 @@ func hasScaleGutter(width int) bool {
 // renderBarCell draws one row of an output's bar in a column of the given
 // width, for a bar height rows tall.
 func (m model) renderBarCell(device audio.Device, row int, focused, busy bool, width, height int) string {
-	percent := -1
-	if device.Output != nil {
-		percent = volumePercent(device.Output.Volume)
-	}
+	percent, hasVolume := device.Volume()
 	fill := verticalBarFill(percent, height)[row]
-	muted := device.Output != nil && device.Output.Muted != nil && *device.Output.Muted
+	muted, _ := device.Muted()
 	bar := barFixedStyle.Render(strings.Repeat("·", barWidth))
-	if percent >= 0 {
+	if hasVolume {
 		trackColor, style := barTrackColor, barTrackStyle
 		if muted {
 			trackColor, style = barMutedTrackColor, barMutedTrackStyle
@@ -158,7 +146,7 @@ func (m model) renderBarCell(device audio.Device, row int, focused, busy bool, w
 	contents := frameStyle.Render(left) + bar + frameStyle.Render(right)
 	if hasScaleGutter(width) {
 		marker := "   "
-		if focused && percent >= 0 {
+		if focused && hasVolume {
 			marker = mutedStyle.Render(scaleMarker(row, height))
 		}
 		contents = marker + " " + contents

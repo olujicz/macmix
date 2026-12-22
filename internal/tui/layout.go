@@ -287,13 +287,13 @@ func (m model) renderFocusSummary() string {
 	percent := percentLabel(device)
 	state := "FIXED"
 	stateStyle := barFixedStyle
-	if device.Output != nil && device.Output.Volume != nil {
+	if hasSoftwareVolume(device) {
 		state = "READY"
 		stateStyle = defaultStyle
-		if device.Output.Muted == nil {
+		if muted, ok := device.Muted(); !ok {
 			state = "MUTE N/A"
 			stateStyle = barFixedStyle
-		} else if *device.Output.Muted {
+		} else if muted {
 			state = "MUTED"
 			stateStyle = mutedStatusStyle
 		}
@@ -616,12 +616,10 @@ func (m model) renderHeader() string {
 	if ok {
 		name = deviceDisplayName(device)
 		percent = percentLabel(device)
-		if device.Output != nil {
-			if device.Output.Muted != nil {
-				mutedState = "unmuted"
-				if *device.Output.Muted {
-					mutedState = "muted"
-				}
+		if muted, ok := device.Muted(); ok {
+			mutedState = "unmuted"
+			if muted {
+				mutedState = "muted"
 			}
 		}
 	}
@@ -692,7 +690,8 @@ func (m model) renderFooter() string {
 
 func (m model) hasContextualFooter() bool {
 	device, ok := m.focusedOutput()
-	return ok && (!hasSoftwareVolume(device) || device.Output.Muted == nil)
+	_, canMute := device.Muted()
+	return ok && (!hasSoftwareVolume(device) || !canMute)
 }
 
 type footerItem struct {
@@ -770,7 +769,8 @@ func wrapFooterItems(items []footerItem, width int) string {
 }
 
 func hasSoftwareVolume(device audio.Device) bool {
-	return device.Output != nil && device.Output.Volume != nil
+	_, ok := device.Volume()
+	return ok
 }
 
 func deviceDisplayName(device audio.Device) string {
@@ -845,7 +845,7 @@ func (m model) renderDeviceColumns(devices []audio.Device, selected, width, barR
 			volume = focusStyle.Render(volume)
 		}
 		volumes = append(volumes, volume)
-		role, state := renderStatusRowsAtOffset(device, width, sliderOffset(width))
+		role, state := renderStatusRows(device, width, sliderOffset(width))
 		roles = append(roles, role)
 		states = append(states, state)
 	}

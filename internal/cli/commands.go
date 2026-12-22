@@ -126,20 +126,6 @@ func normalize(s string) string {
 	return strings.ToLower(strings.ReplaceAll(s, "’", "'"))
 }
 
-func volumeOf(device audio.Device) (int, bool) {
-	if device.Output == nil {
-		return 0, false
-	}
-	return audio.Percent(device.Output.Volume)
-}
-
-func mutedOf(device audio.Device) (muted, ok bool) {
-	if device.Output == nil || device.Output.Muted == nil {
-		return false, false
-	}
-	return *device.Output.Muted, true
-}
-
 func (r *runner) status(args []string) error {
 	if err := noArgs("status", args); err != nil {
 		return err
@@ -194,7 +180,7 @@ func (r *runner) volume(args []string) error {
 		if r.json {
 			return r.writeJSON(toJSON(0, device))
 		}
-		percent, ok := volumeOf(device)
+		percent, ok := device.Volume()
 		if !ok {
 			return fixedVolumeError(device)
 		}
@@ -269,7 +255,7 @@ func (r *runner) changeVolume(next func(current int) int) error {
 	if err != nil {
 		return err
 	}
-	current, ok := volumeOf(device)
+	current, ok := device.Volume()
 	if !ok {
 		return fixedVolumeError(device)
 	}
@@ -281,7 +267,7 @@ func (r *runner) changeVolume(next func(current int) int) error {
 	volume := float64(level) / 100
 	device.Output.Volume = &volume
 
-	if muted, ok := mutedOf(device); ok && muted && wanted > current {
+	if muted, ok := device.Muted(); ok && muted && wanted > current {
 		if err := r.backend.SetMute(r.ctx, device.UID, false); err != nil {
 			return fmt.Errorf("could not unmute %s: %w", device.Name, err)
 		}
@@ -319,7 +305,7 @@ func (r *runner) setMute(name string, args []string, change muteChange) error {
 	if err != nil {
 		return err
 	}
-	muted, ok := mutedOf(device)
+	muted, ok := device.Muted()
 	if !ok {
 		return fmt.Errorf("%s cannot be muted from software", device.Name)
 	}
@@ -370,10 +356,10 @@ type deviceJSON struct {
 
 func toJSON(index int, device audio.Device) deviceJSON {
 	item := deviceJSON{Index: index, Name: device.Name, UID: device.UID, Default: device.IsDefaultOutput}
-	if percent, ok := volumeOf(device); ok {
+	if percent, ok := device.Volume(); ok {
 		item.Volume = &percent
 	}
-	if muted, ok := mutedOf(device); ok {
+	if muted, ok := device.Muted(); ok {
 		item.Muted = &muted
 	}
 	if device.Output != nil {

@@ -63,13 +63,22 @@ func Outputs(devices []Device) []Device {
 	return outputs
 }
 
-// Percent converts a 0–1 volume scalar to a whole percentage clamped to 0
-// through 100. It reports false when the device has no volume to read.
-func Percent(volume *float64) (int, bool) {
-	if volume == nil {
+// Volume is the device's level as a whole percentage from 0 through 100. It
+// reports false when there is no software volume, as on a fixed-level output.
+func (d Device) Volume() (percent int, ok bool) {
+	if d.Output == nil || d.Output.Volume == nil {
 		return 0, false
 	}
-	return ClampPercent(int(math.Round(*volume * 100))), true
+	return ClampPercent(int(math.Round(*d.Output.Volume * 100))), true
+}
+
+// Muted is the device's mute state. It reports false for ok when the device
+// has no software mute.
+func (d Device) Muted() (muted, ok bool) {
+	if d.Output == nil || d.Output.Muted == nil {
+		return false, false
+	}
+	return *d.Output.Muted, true
 }
 
 // ClampPercent clamps a volume percentage to the range 0 through 100.

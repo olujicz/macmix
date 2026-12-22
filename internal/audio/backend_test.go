@@ -21,7 +21,7 @@ func TestClampPercent(t *testing.T) {
 	}
 }
 
-func TestPercent(t *testing.T) {
+func TestDeviceVolume(t *testing.T) {
 	tests := []struct {
 		volume float64
 		want   int
@@ -35,12 +35,29 @@ func TestPercent(t *testing.T) {
 		{volume: 1.3, want: 100},
 	}
 	for _, test := range tests {
-		if got, ok := Percent(&test.volume); !ok || got != test.want {
-			t.Errorf("Percent(%v) = %d, %t, want %d, true", test.volume, got, ok, test.want)
+		device := Device{Output: &OutputState{Volume: &test.volume}}
+		if got, ok := device.Volume(); !ok || got != test.want {
+			t.Errorf("Volume() of %v = %d, %t, want %d, true", test.volume, got, ok, test.want)
 		}
 	}
-	if _, ok := Percent(nil); ok {
-		t.Error("Percent(nil) reported a volume")
+	for name, device := range map[string]Device{"no output": {}, "fixed level": {Output: &OutputState{}}} {
+		if _, ok := device.Volume(); ok {
+			t.Errorf("%s: Volume() reported a volume", name)
+		}
+	}
+}
+
+func TestDeviceMuted(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		device := Device{Output: &OutputState{Muted: &want}}
+		if got, ok := device.Muted(); !ok || got != want {
+			t.Errorf("Muted() = %t, %t, want %t, true", got, ok, want)
+		}
+	}
+	for name, device := range map[string]Device{"no output": {}, "no mute": {Output: &OutputState{}}} {
+		if _, ok := device.Muted(); ok {
+			t.Errorf("%s: Muted() reported a state", name)
+		}
 	}
 }
 

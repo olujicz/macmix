@@ -53,7 +53,7 @@ func TestBackgroundColorMessageUpdatesAdaptiveStyles(t *testing.T) {
 func TestStatusRowsSeparateRoleAndMute(t *testing.T) {
 	device := named("", asDefault(), vol(0.5), withMute(true))
 
-	role, state := renderStatusRows(device, columnWidth)
+	role, state := renderStatusRows(device, columnWidth, 0)
 	for name, row := range map[string]string{"role": role, "state": state} {
 		if lipgloss.Width(row) != columnWidth {
 			t.Fatalf("%s row width = %d, want %d", name, lipgloss.Width(row), columnWidth)
@@ -68,21 +68,10 @@ func TestStatusRowsSeparateRoleAndMute(t *testing.T) {
 }
 
 func TestUnknownMuteStateIsExplicit(t *testing.T) {
-	_, state := renderStatusRows(named("", vol(0.5)), columnWidth)
+	_, state := renderStatusRows(named("", vol(0.5)), columnWidth, 0)
 
 	if !strings.Contains(state, "MUTE N/A") {
 		t.Fatalf("state row = %q, want explicit MUTE N/A state", state)
-	}
-}
-
-func TestActionStatusRendersErrorsButNotSuccessNotices(t *testing.T) {
-	if got := renderActionStatus(nil); got != "" {
-		t.Fatalf("renderActionStatus(nil) = %q, want no success notice", got)
-	}
-
-	got := renderActionStatus(errors.New("audio device unavailable"))
-	if !strings.Contains(got, "Error: audio device unavailable") {
-		t.Fatalf("renderActionStatus(error) = %q, want visible error", got)
 	}
 }
 

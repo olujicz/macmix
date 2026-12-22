@@ -116,13 +116,6 @@ var (
 			Padding(1, 2)
 )
 
-func renderActionStatus(err error) string {
-	if err == nil {
-		return ""
-	}
-	return errorStyle.Render("Error: " + err.Error())
-}
-
 type statusToken struct {
 	label string
 	style lipgloss.Style
@@ -165,23 +158,19 @@ func renderStatusTokensAtOffset(tokens []statusToken, width, offset int) string 
 	return centerWithOffset(strings.Join(parts, " "), width, offset)
 }
 
-func renderStatusRows(device audio.Device, width int) (role, state string) {
-	return renderStatusRowsAtOffset(device, width, 0)
-}
-
-func renderStatusRowsAtOffset(device audio.Device, width, offset int) (role, state string) {
+func renderStatusRows(device audio.Device, width, offset int) (role, state string) {
 	roleTokens := make([]statusToken, 0, 2)
 	if device.IsDefaultOutput {
 		roleTokens = append(roleTokens, statusToken{label: "DEFAULT", style: defaultStyle})
 	}
-	if device.Output == nil || device.Output.Volume == nil {
+	if !hasSoftwareVolume(device) {
 		roleTokens = append(roleTokens, statusToken{label: "FIXED", style: barFixedStyle})
 	}
 
 	stateTokens := make([]statusToken, 0, 1)
-	if device.Output == nil || device.Output.Muted == nil {
+	if muted, ok := device.Muted(); !ok {
 		stateTokens = append(stateTokens, statusToken{label: "MUTE N/A", style: barFixedStyle})
-	} else if *device.Output.Muted {
+	} else if muted {
 		stateTokens = append(stateTokens, statusToken{label: "MUTED", style: mutedStatusStyle})
 	}
 
