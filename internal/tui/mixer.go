@@ -10,7 +10,6 @@ import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2/compat"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/olujicz/macmix/internal/audio"
 )
@@ -384,7 +383,7 @@ func (m *model) focusDefaultOutput() {
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := msg.(type) {
 	case tea.BackgroundColorMsg:
-		compat.HasDarkBackground = message.IsDark()
+		hasDarkBackground = message.IsDark()
 		m.helpView.Styles = newHelpStyles()
 
 	case tea.ColorProfileMsg:

@@ -3,7 +3,6 @@ package tui
 import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
-	"charm.land/lipgloss/v2/compat"
 )
 
 type keyMap struct {
@@ -139,7 +138,7 @@ func (k keyMap) FullHelp() [][]key.Binding {
 }
 
 func newHelpStyles() help.Styles {
-	styles := help.DefaultStyles(compat.HasDarkBackground)
+	styles := help.DefaultStyles(hasDarkBackground)
 	styles.ShortKey = keyStyle
 	styles.ShortDesc = mutedStyle
 	styles.ShortSeparator = mutedStyle

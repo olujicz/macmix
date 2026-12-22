@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/compat"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -17,9 +16,9 @@ func TestMuteStylesUsePurpleInsteadOfWarningRed(t *testing.T) {
 		"muted bar":    barMutedFilledStyle,
 		"muted status": mutedStatusStyle,
 	} {
-		color, ok := style.GetForeground().(compat.AdaptiveColor)
+		color, ok := style.GetForeground().(adaptiveColor)
 		if !ok {
-			t.Fatalf("%s foreground has type %T, want compat.AdaptiveColor", name, style.GetForeground())
+			t.Fatalf("%s foreground has type %T, want adaptiveColor", name, style.GetForeground())
 		}
 		if color.Dark == nil || color.Light == nil {
 			t.Errorf("%s colors = %#v, want light and dark purple values", name, color)
@@ -28,20 +27,26 @@ func TestMuteStylesUsePurpleInsteadOfWarningRed(t *testing.T) {
 }
 
 func TestBackgroundColorMessageUpdatesAdaptiveStyles(t *testing.T) {
-	wasDark := compat.HasDarkBackground
-	defer func() { compat.HasDarkBackground = wasDark }()
+	wasDark := hasDarkBackground
+	defer func() { hasDarkBackground = wasDark }()
 
 	light, _ := update(t, newModel(nil), tea.BackgroundColorMsg{Color: imagecolor.RGBA{R: 255, G: 255, B: 255, A: 255}})
-	if compat.HasDarkBackground {
+	if hasDarkBackground {
 		t.Fatal("light background message left adaptive palette in dark mode")
+	}
+	if got := foregroundOf(t, titleStyle); got != "38;2;15;118;110" {
+		t.Fatalf("title on a light background renders %s, want the light teal", got)
 	}
 	if light.helpView.Styles.ShortKey.GetForeground() == nil {
 		t.Fatal("light background message removed help key styling")
 	}
 
 	_, _ = update(t, light, tea.BackgroundColorMsg{Color: imagecolor.RGBA{A: 255}})
-	if !compat.HasDarkBackground {
+	if !hasDarkBackground {
 		t.Fatal("dark background message left adaptive palette in light mode")
+	}
+	if got := foregroundOf(t, titleStyle); got != "38;2;139;213;208" {
+		t.Fatalf("title on a dark background renders %s, want the dark teal", got)
 	}
 }
 
