@@ -166,6 +166,23 @@ func TestUpUnmutesButDownDoesNot(t *testing.T) {
 	}
 }
 
+// At full volume there is no higher level to reach, but turning it up still
+// asks for sound.
+func TestUpUnmutesAtFullVolume(t *testing.T) {
+	for _, args := range [][]string{{"up"}, {"volume", "+10"}} {
+		f := &fakeBackend{devices: []audio.Device{output("mbp", "MacBook Pro Speakers", true, 100, true)}}
+		run(t, f, args...)
+		if mutedOfUID(f, "mbp") || volumeOfUID(f, "mbp") != 100 {
+			t.Errorf("%v at 100%%: muted=%t volume=%d, want unmuted at 100", args, mutedOfUID(f, "mbp"), volumeOfUID(f, "mbp"))
+		}
+	}
+	f := &fakeBackend{devices: []audio.Device{output("mbp", "MacBook Pro Speakers", true, 100, true)}}
+	run(t, f, "up", "0")
+	if !mutedOfUID(f, "mbp") {
+		t.Error("up 0 unmuted the output")
+	}
+}
+
 func TestMuteIsIdempotent(t *testing.T) {
 	f := newFake()
 	run(t, f, "mute")

@@ -262,7 +262,8 @@ func parsePercent(text string) (int, error) {
 }
 
 // changeVolume sets the target output to next(current). Turning the volume
-// up also unmutes, like the volume keys on a Mac keyboard.
+// up also unmutes, like the volume keys on a Mac keyboard, and does so at 100%
+// too, where the level itself cannot rise.
 func (r *runner) changeVolume(next func(current int) int) error {
 	device, err := r.target()
 	if err != nil {
@@ -272,14 +273,15 @@ func (r *runner) changeVolume(next func(current int) int) error {
 	if !ok {
 		return fixedVolumeError(device)
 	}
-	level := audio.ClampPercent(next(current))
+	wanted := next(current)
+	level := audio.ClampPercent(wanted)
 	if err := r.backend.SetVolume(r.ctx, device.UID, level); err != nil {
 		return fmt.Errorf("could not set the volume of %s: %w", device.Name, err)
 	}
 	volume := float64(level) / 100
 	device.Output.Volume = &volume
 
-	if muted, ok := mutedOf(device); ok && muted && level > current {
+	if muted, ok := mutedOf(device); ok && muted && wanted > current {
 		if err := r.backend.SetMute(r.ctx, device.UID, false); err != nil {
 			return fmt.Errorf("could not unmute %s: %w", device.Name, err)
 		}

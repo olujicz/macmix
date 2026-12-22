@@ -455,8 +455,16 @@ func (m model) handleDevices(message devicesMsg) (tea.Model, tea.Cmd) {
 	m.loading = false
 	m.busyUID = ""
 	if message.err != nil {
-		m.err = message.err
-		m.listFailed = true
+		// An action error the user has not dismissed matters more than this
+		// one, which comes back on the next poll if it persists.
+		switch {
+		case message.status != nil:
+			m.err = message.status
+			m.listFailed = false
+		case m.err == nil || m.listFailed:
+			m.err = message.err
+			m.listFailed = true
+		}
 		m.notice = ""
 		m.level = statusNone
 		return m, m.dequeueNext()

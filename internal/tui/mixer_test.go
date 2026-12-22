@@ -699,6 +699,31 @@ func TestBackgroundRefreshKeepsActionError(t *testing.T) {
 	}
 }
 
+// An action error the user has not dismissed outlives a failed device list,
+// whether that list is the recovery refresh or a later poll.
+func TestFailedRefreshKeepsActionError(t *testing.T) {
+	devices := []audio.Device{output("speakers", alive(), vol(0.5))}
+	actionErr := errors.New("set volume failed")
+	listErr := errors.New("list devices failed")
+
+	for name, failed := range map[string]devicesMsg{
+		"recovery refresh": {err: listErr, status: actionErr},
+		"later poll":       {err: listErr},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := model{client: &fakeBackend{}, devices: devices, err: actionErr}
+			m, _ = update(t, m, failed)
+			if !errors.Is(m.err, actionErr) {
+				t.Fatalf("err after the failed refresh = %v, want the action error", m.err)
+			}
+			m, _ = update(t, m, devicesMsg{devices: devices})
+			if !errors.Is(m.err, actionErr) {
+				t.Fatalf("err after the next good refresh = %v, want the action error", m.err)
+			}
+		})
+	}
+}
+
 // A successful refresh clears an error that came from a failed device list.
 func TestSuccessfulRefreshClearsListError(t *testing.T) {
 	devices := []audio.Device{output("speakers", vol(0.5))}
