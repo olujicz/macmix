@@ -4,8 +4,11 @@ package coreaudio
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +61,48 @@ func TestCoreAudioBackendWatchesAndReleasesListeners(t *testing.T) {
 		case <-deadline:
 			t.Fatal("change channel was not closed after the watch was cancelled")
 		}
+	}
+}
+
+func TestOneUnwatchableDeviceDoesNotAffectTheOthers(t *testing.T) {
+	failing := map[uint32]bool{2: true}
+	var added []uint32
+	var removed []string
+	watch := func(id uint32) (int, bool) {
+		if failing[id] {
+			return 0, false
+		}
+		added = append(added, id)
+		return int(id) * 10, true
+	}
+	unwatch := func(id uint32, channels int) {
+		removed = append(removed, fmt.Sprintf("%d/%d", id, channels))
+	}
+	watched := map[uint32]int{}
+	sync := func(current ...uint32) {
+		added, removed = nil, nil
+		reconcileDeviceWatches(watched, current, watch, unwatch)
+	}
+
+	sync(1, 2, 3)
+	if !maps.Equal(watched, map[uint32]int{1: 10, 3: 30}) {
+		t.Fatalf("watched = %v, want devices 1 and 3 despite 2 failing", watched)
+	}
+
+	// The next sync tries the failed device again and leaves the rest alone.
+	failing = nil
+	sync(1, 2, 3)
+	if !slices.Equal(added, []uint32{2}) || removed != nil {
+		t.Fatalf("added %v, removed %v; want only 2 added", added, removed)
+	}
+
+	// A device that left is released with the channel count it was added with.
+	sync(1, 2)
+	if !slices.Equal(removed, []string{"3/30"}) || added != nil {
+		t.Fatalf("added %v, removed %v; want only 3 released", added, removed)
+	}
+	if !maps.Equal(watched, map[uint32]int{1: 10, 2: 20}) {
+		t.Fatalf("watched = %v after device 3 left", watched)
 	}
 }
 

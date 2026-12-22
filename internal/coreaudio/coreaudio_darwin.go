@@ -23,8 +23,10 @@ typedef struct {
 	int has_volume;
 	float volume;
 	int volume_settable;
-	int has_mute;
-	int muted;
+	// How many mute controls the output has, and how many of them are on. A
+	// device with a main mute has one; otherwise each writable channel counts.
+	int mute_controls;
+	int muted_controls;
 	int mute_settable;
 } macmix_device_info;
 
@@ -87,37 +89,50 @@ static bool macmix_is_settable(
 	return status == noErr && settable;
 }
 
-static OSStatus macmix_read_device_ids(
+// macmix_count_ids turns the size Core Audio returned into a number of device
+// IDs. Devices can go away between asking for the size and reading the list,
+// so the size that came back counts, not the capacity that was allocated.
+static OSStatus macmix_count_ids(
+		UInt32 capacity, UInt32 returned, uint32_t *count) {
+	*count = 0;
+	if (returned > capacity || returned % sizeof(AudioDeviceID) != 0) {
+		return kAudioHardwareBadPropertySizeError;
+	}
+	*count = returned / sizeof(AudioDeviceID);
+	return noErr;
+}
+
+// macmix_read_device_ids allocates the list of device IDs; the caller frees it.
+OSStatus macmix_read_device_ids(
 		AudioDeviceID **ids, uint32_t *count) {
 	AudioObjectPropertyAddress address = macmix_address(
 		kAudioHardwarePropertyDevices,
 		kAudioObjectPropertyScopeGlobal,
 		kAudioObjectPropertyElementMain);
-	UInt32 data_size = 0;
+	UInt32 capacity = 0;
+	*ids = NULL;
+	*count = 0;
 	OSStatus status = AudioObjectGetPropertyDataSize(
-		kAudioObjectSystemObject, &address, 0, NULL, &data_size);
+		kAudioObjectSystemObject, &address, 0, NULL, &capacity);
 	if (status != noErr) {
 		return status;
 	}
-	if (data_size % sizeof(AudioDeviceID) != 0) {
-		return kAudioHardwareBadPropertySizeError;
-	}
-
-	*count = data_size / sizeof(AudioDeviceID);
-	*ids = NULL;
-	if (data_size == 0) {
+	if (capacity == 0) {
 		return noErr;
 	}
-	*ids = (AudioDeviceID *)malloc(data_size);
+	*ids = (AudioDeviceID *)malloc(capacity);
 	if (*ids == NULL) {
 		return kAudioHardwareUnspecifiedError;
 	}
+	UInt32 returned = capacity;
 	status = AudioObjectGetPropertyData(
-		kAudioObjectSystemObject, &address, 0, NULL, &data_size, *ids);
+		kAudioObjectSystemObject, &address, 0, NULL, &returned, *ids);
+	if (status == noErr) {
+		status = macmix_count_ids(capacity, returned, count);
+	}
 	if (status != noErr) {
 		free(*ids);
 		*ids = NULL;
-		*count = 0;
 	}
 	return status;
 }
@@ -165,6 +180,31 @@ static OSStatus macmix_read_string(
 	return noErr;
 }
 
+// macmix_count_channels adds up the channels in a buffer list of size bytes.
+// It rejects a list that claims more buffers than those bytes can hold.
+static OSStatus macmix_count_channels(
+		const AudioBufferList *list, UInt32 size, int *channels) {
+	const size_t header = offsetof(AudioBufferList, mBuffers);
+	*channels = 0;
+	if (size == 0) {
+		return noErr;
+	}
+	if (size < sizeof(UInt32)) {
+		return kAudioHardwareBadPropertySizeError;
+	}
+	if (list->mNumberBuffers == 0) {
+		return noErr;
+	}
+	if (size < header ||
+			list->mNumberBuffers > (size - header) / sizeof(AudioBuffer)) {
+		return kAudioHardwareBadPropertySizeError;
+	}
+	for (UInt32 index = 0; index < list->mNumberBuffers; index++) {
+		*channels += (int)list->mBuffers[index].mNumberChannels;
+	}
+	return noErr;
+}
+
 static OSStatus macmix_read_output_channels(
 		AudioDeviceID device, int *channels) {
 	AudioObjectPropertyAddress address = macmix_address(
@@ -181,9 +221,6 @@ static OSStatus macmix_read_output_channels(
 		*channels = 0;
 		return noErr;
 	}
-	if (data_size < sizeof(UInt32)) {
-		return kAudioHardwareBadPropertySizeError;
-	}
 	AudioBufferList *list = (AudioBufferList *)malloc(data_size);
 	if (list == NULL) {
 		return kAudioHardwareUnspecifiedError;
@@ -191,11 +228,7 @@ static OSStatus macmix_read_output_channels(
 	status = AudioObjectGetPropertyData(
 		device, &address, 0, NULL, &data_size, list);
 	if (status == noErr) {
-		int total = 0;
-		for (UInt32 index = 0; index < list->mNumberBuffers; index++) {
-			total += (int)list->mBuffers[index].mNumberChannels;
-		}
-		*channels = total;
+		status = macmix_count_channels(list, data_size, channels);
 	}
 	free(list);
 	return status;
@@ -265,22 +298,36 @@ static OSStatus macmix_read_volume(
 	return noErr;
 }
 
+// macmix_read_mute counts the output's mute controls and how many are on. The
+// main element is the device's mute. Without one, every writable channel
+// counts, because those are the ones macmix_set_mute writes.
 static OSStatus macmix_read_mute(
 		AudioDeviceID device,
 		int channels,
-		int *value,
-		int *has_property,
+		int *controls,
+		int *muted_controls,
 		int *settable) {
 	AudioObjectPropertyAddress address = macmix_address(
 		kAudioDevicePropertyMute,
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
-	*has_property = 0;
+	*controls = 0;
+	*muted_controls = 0;
 	*settable = 0;
+	bool has_main = false;
 
 	for (UInt32 element = 0; element <= (UInt32)channels; element++) {
 		address.mElement = element;
 		if (!macmix_has_property(device, address)) {
+			continue;
+		}
+		bool writable = macmix_is_settable(device, address);
+		if (writable) {
+			*settable = 1;
+		}
+		if (element == kAudioObjectPropertyElementMain) {
+			has_main = true;
+		} else if (has_main || !writable) {
 			continue;
 		}
 		UInt32 muted = 0;
@@ -290,12 +337,9 @@ static OSStatus macmix_read_mute(
 		if (status != noErr) {
 			return status;
 		}
-		if (!*has_property) {
-			*value = muted != 0;
-			*has_property = 1;
-		}
-		if (macmix_is_settable(device, address)) {
-			*settable = 1;
+		(*controls)++;
+		if (muted != 0) {
+			(*muted_controls)++;
 		}
 	}
 	return noErr;
@@ -451,14 +495,11 @@ int macmix_list_devices(
 			item->has_volume = 0;
 		}
 		status = macmix_read_mute(
-			ids[index], channels, &item->muted,
-			&item->has_mute, &item->mute_settable);
+			ids[index], channels, &item->mute_controls,
+			&item->muted_controls, &item->mute_settable);
 		if (status != noErr) {
-			item->has_mute = 0;
+			item->mute_controls = 0;
 			item->mute_settable = 0;
-		}
-		if (!item->mute_settable) {
-			item->has_mute = 0;
 		}
 		(*count)++;
 	}
@@ -687,160 +728,96 @@ static OSStatus macmix_listener_proc(
 typedef struct {
 	AudioObjectPropertySelector selector;
 	AudioObjectPropertyScope scope;
+	// Also watch the property on each channel, for outputs that have no main
+	// control.
+	bool per_channel;
 } macmix_watch_target;
 
 // The properties that change when something moves the level or the device
 // list outside MacMix.
 static const macmix_watch_target macmix_system_targets[] = {
-	{ kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal },
-	{ kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal },
+	{ kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, false },
+	{ kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, false },
 };
 
 static const macmix_watch_target macmix_device_targets[] = {
-	{ kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput },
-	{ kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput },
-	{ kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal },
+	{ kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, true },
+	{ kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, true },
+	{ kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, false },
 };
 
 #define MACMIX_TARGET_COUNT(targets) (sizeof(targets) / sizeof((targets)[0]))
-#define MACMIX_MAX_WATCHED_DEVICES 128
 
-// Guarded by registryMu on the Go side. The listener callback never touches
-// this state, so a Core Audio thread cannot contend on it.
-static AudioDeviceID macmix_watched_devices[MACMIX_MAX_WATCHED_DEVICES];
-static size_t macmix_watched_device_count = 0;
-static bool macmix_system_watched = false;
-
-void macmix_stop_watching(void);
-
+// macmix_apply_listeners adds or removes the listeners for one object.
+// Removing covers every target without asking whether the object still has it,
+// since a device that is going away stops answering.
 static OSStatus macmix_apply_listeners(
 		AudioObjectID object,
 		const macmix_watch_target *targets,
 		size_t target_count,
+		int channels,
 		bool add) {
 	OSStatus first_error = noErr;
 	for (size_t index = 0; index < target_count; index++) {
-		AudioObjectPropertyAddress address = macmix_address(
-			targets[index].selector,
-			targets[index].scope,
-			kAudioObjectPropertyElementMain);
-		if (!AudioObjectHasProperty(object, &address)) {
-			continue;
-		}
-		OSStatus status;
-		if (add) {
-			status = AudioObjectAddPropertyListener(
-				object, &address, macmix_listener_proc, NULL);
-		} else {
-			status = AudioObjectRemovePropertyListener(
-				object, &address, macmix_listener_proc, NULL);
-		}
-		if (status != noErr && first_error == noErr) {
-			first_error = status;
+		UInt32 last = targets[index].per_channel ? (UInt32)channels : 0;
+		for (UInt32 element = 0; element <= last; element++) {
+			AudioObjectPropertyAddress address = macmix_address(
+				targets[index].selector, targets[index].scope, element);
+			OSStatus status = noErr;
+			if (!add) {
+				status = AudioObjectRemovePropertyListener(
+					object, &address, macmix_listener_proc, NULL);
+			} else if (macmix_has_property(object, address)) {
+				status = AudioObjectAddPropertyListener(
+					object, &address, macmix_listener_proc, NULL);
+			}
+			if (status != noErr && first_error == noErr) {
+				first_error = status;
+			}
 		}
 	}
 	return first_error;
 }
 
-static bool macmix_contains_device(
-		const AudioDeviceID *ids, size_t count, AudioDeviceID device) {
-	for (size_t index = 0; index < count; index++) {
-		if (ids[index] == device) {
-			return true;
-		}
-	}
-	return false;
+// macmix_unwatch_device removes a device's listeners. channels is the count
+// macmix_watch_device reported. Errors are ignored: the device may be gone,
+// and Core Audio drops its listeners with it.
+void macmix_unwatch_device(AudioDeviceID device, int channels) {
+	macmix_apply_listeners(device, macmix_device_targets,
+		MACMIX_TARGET_COUNT(macmix_device_targets), channels, false);
 }
 
-// macmix_sync_device_watches brings the per-device listeners in line with the
-// devices that currently exist, adding listeners for new devices and removing
-// them for devices that went away.
-OSStatus macmix_sync_device_watches(void) {
-	AudioDeviceID *ids = NULL;
-	uint32_t count = 0;
-	OSStatus status = macmix_read_device_ids(&ids, &count);
+// macmix_watch_device listens for changes to one device and reports how many
+// channels it covered. On failure nothing stays registered.
+OSStatus macmix_watch_device(AudioDeviceID device, int *channels) {
+	*channels = 0;
+	if (macmix_read_output_channels(device, channels) != noErr) {
+		*channels = 0;
+	}
+	OSStatus status = macmix_apply_listeners(device, macmix_device_targets,
+		MACMIX_TARGET_COUNT(macmix_device_targets), *channels, true);
 	if (status != noErr) {
-		return status;
-	}
-
-	for (size_t index = 0; index < macmix_watched_device_count; ) {
-		AudioDeviceID watched = macmix_watched_devices[index];
-		if (macmix_contains_device(ids, count, watched)) {
-			index++;
-			continue;
-		}
-		OSStatus listener_status = macmix_apply_listeners(
-			watched, macmix_device_targets,
-			MACMIX_TARGET_COUNT(macmix_device_targets), false);
-		if (listener_status != noErr) {
-			free(ids);
-			return listener_status;
-		}
-		macmix_watched_devices[index] =
-			macmix_watched_devices[macmix_watched_device_count - 1];
-		macmix_watched_device_count--;
-	}
-
-	for (uint32_t index = 0; index < count; index++) {
-		if (macmix_contains_device(macmix_watched_devices,
-				macmix_watched_device_count, ids[index])) {
-			continue;
-		}
-		if (macmix_watched_device_count >= MACMIX_MAX_WATCHED_DEVICES) {
-			break;
-		}
-		OSStatus listener_status = macmix_apply_listeners(
-			ids[index], macmix_device_targets,
-			MACMIX_TARGET_COUNT(macmix_device_targets), true);
-		if (listener_status != noErr) {
-			// A device may have accepted some targets before rejecting another;
-			// remove the partial registration before reporting the failure.
-			macmix_apply_listeners(ids[index], macmix_device_targets,
-				MACMIX_TARGET_COUNT(macmix_device_targets), false);
-			free(ids);
-			return listener_status;
-		}
-		macmix_watched_devices[macmix_watched_device_count++] = ids[index];
-	}
-
-	free(ids);
-	return noErr;
-}
-
-OSStatus macmix_start_watching(char **error_message) {
-	if (!macmix_system_watched) {
-		OSStatus listener_status = macmix_apply_listeners(
-			kAudioObjectSystemObject, macmix_system_targets,
-			MACMIX_TARGET_COUNT(macmix_system_targets), true);
-		if (listener_status != noErr) {
-			macmix_apply_listeners(kAudioObjectSystemObject, macmix_system_targets,
-				MACMIX_TARGET_COUNT(macmix_system_targets), false);
-			macmix_set_status_error(error_message, "watch devices", listener_status);
-			return listener_status;
-		}
-		macmix_system_watched = true;
-	}
-	OSStatus status = macmix_sync_device_watches();
-	if (status != noErr) {
-		macmix_stop_watching();
-		macmix_set_status_error(error_message, "watch devices", status);
+		macmix_unwatch_device(device, *channels);
 	}
 	return status;
 }
 
-void macmix_stop_watching(void) {
-	for (size_t index = 0; index < macmix_watched_device_count; index++) {
-		macmix_apply_listeners(macmix_watched_devices[index],
-			macmix_device_targets,
-			MACMIX_TARGET_COUNT(macmix_device_targets), false);
-	}
-	macmix_watched_device_count = 0;
+void macmix_unwatch_system(void) {
+	macmix_apply_listeners(kAudioObjectSystemObject, macmix_system_targets,
+		MACMIX_TARGET_COUNT(macmix_system_targets), 0, false);
+}
 
-	if (macmix_system_watched) {
-		macmix_apply_listeners(kAudioObjectSystemObject, macmix_system_targets,
-			MACMIX_TARGET_COUNT(macmix_system_targets), false);
-		macmix_system_watched = false;
+// macmix_watch_system listens for changes to the device list and the default
+// output. On failure nothing stays registered.
+OSStatus macmix_watch_system(char **error_message) {
+	OSStatus status = macmix_apply_listeners(
+		kAudioObjectSystemObject, macmix_system_targets,
+		MACMIX_TARGET_COUNT(macmix_system_targets), 0, true);
+	if (status != noErr) {
+		macmix_unwatch_system();
+		macmix_set_status_error(error_message, "watch devices", status);
 	}
+	return status;
 }
 */
 import "C"
@@ -861,6 +838,28 @@ func NewBackend() audio.Backend { return coreAudioBackend{} }
 
 func usableSoftwareControl(hasProperty, settable int) bool {
 	return hasProperty != 0 && settable != 0
+}
+
+// allMuted reports whether an output is silent: every mute control it has is
+// on. With only some channels muted, sound still comes out.
+func allMuted(muted, controls int) bool {
+	return controls > 0 && muted == controls
+}
+
+// countDeviceIDs and countChannels expose the size checks on Core Audio's
+// answers to the tests, which cannot use cgo themselves.
+func countDeviceIDs(capacity, returned uint32) (int, bool) {
+	var count C.uint32_t
+	status := C.macmix_count_ids(C.UInt32(capacity), C.UInt32(returned), &count)
+	return int(count), status == C.noErr
+}
+
+func countChannels(bufferList []byte) (int, bool) {
+	list := C.CBytes(bufferList)
+	defer C.free(list)
+	var channels C.int
+	status := C.macmix_count_channels((*C.AudioBufferList)(list), C.UInt32(len(bufferList)), &channels)
+	return int(channels), status == C.noErr
 }
 
 func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {
@@ -891,20 +890,15 @@ func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {
 			volume := float64(item.volume)
 			device.Output.Volume = &volume
 		}
-		if usableSoftwareControl(int(item.has_mute), int(item.mute_settable)) {
-			muted := item.muted != 0
+		if usableSoftwareControl(int(item.mute_controls), int(item.mute_settable)) {
+			muted := allMuted(int(item.muted_controls), int(item.mute_controls))
 			device.Output.Muted = &muted
 		}
 		devices = append(devices, device)
 	}
-	// The device list just changed shape; bring the per-device listeners in
-	// line with it.
-	if syncDeviceWatches() != 0 {
-		// Watching is optional. If a later device-list sync cannot register a
-		// listener, close the subscription and let the model fall back to its
-		// faster polling interval.
-		disableCoreAudioWatches()
-	}
+	// The device list may have changed shape; bring the per-device listeners
+	// in line with it.
+	syncDeviceWatches()
 	return devices, nil
 }
 

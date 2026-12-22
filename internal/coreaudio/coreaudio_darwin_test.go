@@ -4,6 +4,7 @@ package coreaudio
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
@@ -78,6 +79,84 @@ func TestUsableSoftwareControlRequiresAWritableProperty(t *testing.T) {
 		}
 	}
 }
+
+// A device unplugged between the size query and the read makes Core Audio
+// return fewer IDs than were allocated; the rest of the buffer is garbage.
+func TestDeviceCountComesFromTheReturnedSize(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		capacity, returned uint32
+		want               int
+		ok                 bool
+	}{
+		{name: "unchanged", capacity: 12, returned: 12, want: 3, ok: true},
+		{name: "one device left", capacity: 12, returned: 8, want: 2, ok: true},
+		{name: "all devices left", capacity: 12, returned: 0, want: 0, ok: true},
+		{name: "partial ID", capacity: 12, returned: 10},
+		{name: "more than allocated", capacity: 12, returned: 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := countDeviceIDs(tc.capacity, tc.returned)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("countDeviceIDs(%d, %d) = %d, %t; want %d, %t", tc.capacity, tc.returned, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestChannelCountStaysInsideTheReturnedBufferList(t *testing.T) {
+	// bufferList lays out an AudioBufferList that claims a number of buffers
+	// and holds one buffer per entry in channels.
+	bufferList := func(claimed uint32, channels ...uint32) []byte {
+		data := binary.NativeEndian.AppendUint32(nil, claimed)
+		data = append(data, 0, 0, 0, 0) // padding before the first buffer
+		for _, count := range channels {
+			data = binary.NativeEndian.AppendUint32(data, count)
+			data = append(data, make([]byte, 12)...) // byte size and data pointer
+		}
+		return data
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want int
+		ok   bool
+	}{
+		{name: "one stereo buffer", data: bufferList(1, 2), want: 2, ok: true},
+		{name: "two mono buffers", data: bufferList(2, 1, 1), want: 2, ok: true},
+		{name: "no buffers", data: bufferList(0), want: 0, ok: true},
+		{name: "count without buffers", data: bufferList(0)[:4], want: 0, ok: true},
+		{name: "nothing returned", data: nil, want: 0, ok: true},
+		{name: "claims more than it holds", data: bufferList(3, 2)},
+		{name: "claims buffers but holds none", data: bufferList(1)[:4]},
+		{name: "shorter than its header", data: []byte{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := countChannels(tc.data)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("countChannels = %d, %t; want %d, %t", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestOutputIsMutedOnlyWhenEveryControlIs(t *testing.T) {
+	for _, tc := range []struct {
+		muted, controls int
+		want            bool
+	}{
+		{muted: 1, controls: 1, want: true},
+		{muted: 2, controls: 2, want: true},
+		{muted: 1, controls: 2, want: false},
+		{muted: 0, controls: 2, want: false},
+		{muted: 0, controls: 0, want: false},
+	} {
+		if got := allMuted(tc.muted, tc.controls); got != tc.want {
+			t.Errorf("allMuted(%d, %d) = %t, want %t", tc.muted, tc.controls, got, tc.want)
+		}
+	}
+}
+
 func TestCoreAudioMethodsHonorCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
