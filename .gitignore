@@ -1,17 +1,71 @@
-# Workspace-only instructions and design artifacts.
-AGENTS.md
-docs/
-.worktrees/
-.agents/
-
-# Generated binaries and Go build/test output.
+# Build output
 /bin/
+/dist/
 /macmix
+
+# Go tests, coverage and profiles
 *.test
 *.out
-coverage.out
+*.prof
+coverage.*
 
-# Local tooling and operating-system files.
+# Go workspaces and vendored modules
+go.work
+go.work.sum
+/vendor/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+.envrc
+mise.local.toml
+.mise.local.toml
+*.pem
+*.p12
+
+# macOS
 .DS_Store
+._*
+.AppleDouble
+
+# Editors
 .idea/
 .vscode/
+.zed/
+*.swp
+*.swo
+*~
+
+# Logs and temporary files
+*.log
+*.tmp
+/tmp/
+
+# Local notes, design documents and worktrees
+/docs/
+/.worktrees/
+
+# AI agents: instructions, settings, skills and session data
+AGENTS.md
+AGENTS.*.md
+CLAUDE.md
+CLAUDE.*.md
+GEMINI.md
+.agents/
+.aider*
+.claude/
+.codex/
+.continue/
+.cursor/
+.cursorignore
+.cursorrules
+.gemini/
+.github/copilot-instructions.md
+.github/instructions/
+.mcp.json
+.opencode/
+.pi/
+.superpowers/
+.windsurf/
+.windsurfrules
