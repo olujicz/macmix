@@ -18,7 +18,7 @@ body:
     attributes:
       label: MacMix version or commit
       description: Provide the release version or Git commit being tested.
-      placeholder: v0.1.0 or 35db290
+      placeholder: v0.1.0 or 9fd42e7
     validations:
       required: true
 
