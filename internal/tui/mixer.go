@@ -63,12 +63,15 @@ type model struct {
 	busyUID     string
 	showHelp    bool
 	draggingBar bool
-	err         error
-	notice      string
-	level       statusLevel
-	helpView    help.Model
-	watching    bool
-	changes     <-chan struct{}
+	// dragUID is the output a bar drag started on. The drag ends when focus
+	// is no longer there, so it can never write to another output.
+	dragUID  string
+	err      error
+	notice   string
+	level    statusLevel
+	helpView help.Model
+	watching bool
+	changes  <-chan struct{}
 	// listFailed records that the current error came from a failed device
 	// list, so the next successful refresh clears it. Action errors stay until
 	// the user acts again; a background poll must not erase them unread.
@@ -644,11 +647,16 @@ func (m model) handleMouseClick(message tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.draggingBar = true
+	m.dragUID = m.focusedUID()
 	return m, m.setFocusedVolume(percentForBarRow(hit.barRow, hit.barRows))
 }
 
 func (m model) handleMouseMotion(message tea.MouseMotionMsg) (tea.Model, tea.Cmd) {
 	if m.showHelp || !m.draggingBar || message.Button != tea.MouseLeft {
+		return m, nil
+	}
+	if m.focusedUID() != m.dragUID {
+		m.draggingBar = false
 		return m, nil
 	}
 	barTop, barRows, ok := m.barVerticalBounds()

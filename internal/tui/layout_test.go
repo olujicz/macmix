@@ -677,6 +677,45 @@ func TestMouseClickFocusesTheColumnUnderThePointer(t *testing.T) {
 	}
 }
 
+// A drag belongs to the output it started on. When focus lands elsewhere with
+// the button still down, motion must not write to the newly focused output.
+func TestDragNeverMovesToAnotherOutput(t *testing.T) {
+	speakers := output("a", withName("Speakers"), vol(0.5), alive())
+	headphones := output("b", withName("Headphones"), vol(0.5), alive())
+	for name, moveFocus := range map[string]tea.Msg{
+		"focus moved by key":  keyPress(tea.KeyTab),
+		"output disconnected": devicesMsg{devices: []audio.Device{headphones}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := model{client: &fakeBackend{}, width: 80, height: 30, devices: []audio.Device{speakers, headphones}}
+			width, left := columnGeometry(m)
+			barTop, barRows, ok := m.barVerticalBounds()
+			if !ok {
+				t.Fatal("barVerticalBounds() = ok=false, want valid bounds")
+			}
+
+			// Press on the bar, let that write finish, then lose the focus.
+			m, _ = update(t, m,
+				tea.MouseClickMsg{X: left + width/2, Y: barTop, Button: tea.MouseLeft},
+				actionMsg{volume: &volumeRequest{uid: "a", percent: 100}},
+				moveFocus,
+			)
+			if !m.draggingBar || m.focusedUID() != "b" {
+				t.Fatalf("setup: dragging = %t, focus = %q; want a held drag and focus on b", m.draggingBar, m.focusedUID())
+			}
+
+			m, cmd := update(t, m, tea.MouseMotionMsg{X: left + width/2, Y: barTop + barRows - 1, Button: tea.MouseLeft})
+			focused, _ := m.focusedOutput()
+			if got := volumePercent(focused.Output.Volume); got != 50 {
+				t.Errorf("drag moved %s to %d%%, want it left at 50%%", focused.Name, got)
+			}
+			if cmd != nil || len(m.queued) > 0 {
+				t.Errorf("drag issued a write: queued = %v", m.queued)
+			}
+		})
+	}
+}
+
 func TestMouseClickOnFocusedBarSetsVolumeAndDragScrubs(t *testing.T) {
 	fake := &fakeBackend{}
 	m := model{
