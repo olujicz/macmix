@@ -62,24 +62,6 @@ func TestClampPercent(t *testing.T) {
 	}
 }
 
-func TestUsableSoftwareControlRequiresAWritableProperty(t *testing.T) {
-	for _, testCase := range []struct {
-		hasProperty int
-		settable    int
-		want        bool
-	}{
-		{hasProperty: 0, settable: 0, want: false},
-		{hasProperty: 1, settable: 0, want: false},
-		{hasProperty: 0, settable: 1, want: false},
-		{hasProperty: 1, settable: 1, want: true},
-	} {
-		if got := usableSoftwareControl(testCase.hasProperty, testCase.settable); got != testCase.want {
-			t.Errorf("usableSoftwareControl(%d, %d) = %t, want %t",
-				testCase.hasProperty, testCase.settable, got, testCase.want)
-		}
-	}
-}
-
 // A device unplugged between the size query and the read makes Core Audio
 // return fewer IDs than were allocated; the rest of the buffer is garbage.
 func TestDeviceCountComesFromTheReturnedSize(t *testing.T) {

@@ -20,14 +20,13 @@ typedef struct {
 	int is_alive;
 	int is_default_output;
 	int output_channels;
+	// Set only when the volume can be changed, not just read.
 	int has_volume;
 	float volume;
-	int volume_settable;
-	// How many mute controls the output has, and how many of them are on. A
-	// device with a main mute has one; otherwise each writable channel counts.
+	// How many writable mute controls the output has, and how many of them are
+	// on. A device with a main mute has one; otherwise each channel counts.
 	int mute_controls;
 	int muted_controls;
-	int mute_settable;
 } macmix_device_info;
 
 void macmix_free_devices(macmix_device_info *devices, size_t count);
@@ -260,9 +259,9 @@ static bool macmix_is_writable(
 }
 
 // macmix_control_range picks the elements that control an output: the main one
-// when it is writable, and otherwise every channel. macmix_set_volume and
-// macmix_set_mute write by the same rule, so what is read is what a write
-// changes. Channels that are not writable are skipped by the caller.
+// when it is writable, and otherwise every channel. Reads and writes both use
+// it, so what is read is what a write changes. The caller skips channels that
+// are not writable.
 static void macmix_control_range(
 		bool main_writable, int channels, UInt32 *first, UInt32 *last) {
 	*first = main_writable ? kAudioObjectPropertyElementMain : 1;
@@ -275,16 +274,14 @@ static OSStatus macmix_read_volume(
 		AudioDeviceID device,
 		int channels,
 		float *value,
-		int *has_property,
-		int *settable) {
+		int *has_volume) {
 	AudioObjectPropertyAddress address = macmix_address(
 		kAudioDevicePropertyVolumeScalar,
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
 	UInt32 first = 0;
 	UInt32 last = 0;
-	*has_property = 0;
-	*settable = 0;
+	*has_volume = 0;
 
 	macmix_control_range(
 		macmix_is_writable(device, address), channels, &first, &last);
@@ -300,11 +297,10 @@ static OSStatus macmix_read_volume(
 		if (status != noErr) {
 			return status;
 		}
-		if (!*has_property || scalar > *value) {
+		if (!*has_volume || scalar > *value) {
 			*value = scalar;
 		}
-		*has_property = 1;
-		*settable = 1;
+		*has_volume = 1;
 	}
 	return noErr;
 }
@@ -315,8 +311,7 @@ static OSStatus macmix_read_mute(
 		AudioDeviceID device,
 		int channels,
 		int *controls,
-		int *muted_controls,
-		int *settable) {
+		int *muted_controls) {
 	AudioObjectPropertyAddress address = macmix_address(
 		kAudioDevicePropertyMute,
 		kAudioObjectPropertyScopeOutput,
@@ -325,7 +320,6 @@ static OSStatus macmix_read_mute(
 	UInt32 last = 0;
 	*controls = 0;
 	*muted_controls = 0;
-	*settable = 0;
 
 	macmix_control_range(
 		macmix_is_writable(device, address), channels, &first, &last);
@@ -345,7 +339,6 @@ static OSStatus macmix_read_mute(
 		if (muted != 0) {
 			(*muted_controls)++;
 		}
-		*settable = 1;
 	}
 	return noErr;
 }
@@ -489,22 +482,16 @@ int macmix_list_devices(
 		item->is_default_output = ids[index] == default_device;
 		item->output_channels = channels;
 		status = macmix_read_volume(
-			ids[index], channels, &item->volume,
-			&item->has_volume, &item->volume_settable);
+			ids[index], channels, &item->volume, &item->has_volume);
 		if (status != noErr) {
 			// Show the output with an unavailable volume rather than dropping it.
-			item->has_volume = 0;
-			item->volume_settable = 0;
-		}
-		if (!item->volume_settable) {
 			item->has_volume = 0;
 		}
 		status = macmix_read_mute(
 			ids[index], channels, &item->mute_controls,
-			&item->muted_controls, &item->mute_settable);
+			&item->muted_controls);
 		if (status != noErr) {
 			item->mute_controls = 0;
-			item->mute_settable = 0;
 		}
 		(*count)++;
 	}
@@ -535,8 +522,7 @@ int macmix_set_default_output(const char *uid, char **error_message) {
 	if (status != 0) {
 		return status;
 	}
-	if (!macmix_has_property(kAudioObjectSystemObject, address) ||
-			!macmix_is_settable(kAudioObjectSystemObject, address)) {
+	if (!macmix_is_writable(kAudioObjectSystemObject, address)) {
 		return macmix_set_error(error_message,
 			"default output property is not writable");
 	}
@@ -588,27 +574,18 @@ int macmix_set_volume(
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
 	Float32 scalar = (Float32)percent / 100.0f;
+	UInt32 first = 0;
+	UInt32 last = 0;
+	macmix_control_range(
+		macmix_is_writable(device, address), channels, &first, &last);
 
-	address.mElement = kAudioObjectPropertyElementMain;
-	if (macmix_has_property(device, address) &&
-			macmix_is_settable(device, address)) {
-		os_status = AudioObjectSetPropertyData(
-			device, &address, 0, NULL, sizeof(scalar), &scalar);
-		if (os_status != noErr) {
-			return macmix_set_status_error(error_message, "set volume", os_status);
-		}
-		return 0;
-	}
-
-	// No main volume: the device has per-channel volume only. Move the loudest
-	// channel to the target and scale the others with it, so a left/right
-	// balance set elsewhere (e.g. Audio MIDI Setup) survives the change.
-	if (channels < 1) {
-		return macmix_set_error(error_message,
-			"device '%s' does not expose writable software volume", uid);
-	}
-	UInt32 *elements = calloc((size_t)channels, sizeof(UInt32));
-	Float32 *levels = calloc((size_t)channels, sizeof(Float32));
+	// Move the loudest channel to the target and scale the others with it, so a
+	// left/right balance set elsewhere (e.g. Audio MIDI Setup) survives the
+	// change. A main volume has no balance to keep, so it is not read first: its
+	// level stays 0 here, which macmix_balanced_level turns into the target.
+	size_t capacity = (size_t)channels + 1;
+	UInt32 *elements = calloc(capacity, sizeof(UInt32));
+	Float32 *levels = calloc(capacity, sizeof(Float32));
 	if (elements == NULL || levels == NULL) {
 		free(elements);
 		free(levels);
@@ -616,20 +593,21 @@ int macmix_set_volume(
 	}
 	int writable = 0;
 	Float32 loudest = 0;
-	for (UInt32 element = 1; element <= (UInt32)channels; element++) {
+	for (UInt32 element = first; element <= last; element++) {
 		address.mElement = element;
-		if (!macmix_has_property(device, address) ||
-				!macmix_is_settable(device, address)) {
+		if (!macmix_is_writable(device, address)) {
 			continue;
 		}
 		Float32 level = 0;
-		UInt32 data_size = sizeof(level);
-		os_status = AudioObjectGetPropertyData(
-			device, &address, 0, NULL, &data_size, &level);
-		if (os_status != noErr) {
-			free(elements);
-			free(levels);
-			return macmix_set_status_error(error_message, "read volume", os_status);
+		if (element != kAudioObjectPropertyElementMain) {
+			UInt32 data_size = sizeof(level);
+			os_status = AudioObjectGetPropertyData(
+				device, &address, 0, NULL, &data_size, &level);
+			if (os_status != noErr) {
+				free(elements);
+				free(levels);
+				return macmix_set_status_error(error_message, "read volume", os_status);
+			}
 		}
 		elements[writable] = element;
 		levels[writable] = level;
@@ -677,22 +655,15 @@ int macmix_set_mute(const char *uid, int muted, char **error_message) {
 		kAudioObjectPropertyScopeOutput,
 		kAudioObjectPropertyElementMain);
 	UInt32 value = muted ? 1 : 0;
-
-	if (macmix_has_property(device, address) &&
-			macmix_is_settable(device, address)) {
-		os_status = AudioObjectSetPropertyData(
-			device, &address, 0, NULL, sizeof(value), &value);
-		if (os_status != noErr) {
-			return macmix_set_status_error(error_message, "set mute", os_status);
-		}
-		return 0;
-	}
+	UInt32 first = 0;
+	UInt32 last = 0;
+	macmix_control_range(
+		macmix_is_writable(device, address), channels, &first, &last);
 
 	bool found_writable = false;
-	for (UInt32 element = 1; element <= (UInt32)channels; element++) {
+	for (UInt32 element = first; element <= last; element++) {
 		address.mElement = element;
-		if (!macmix_has_property(device, address) ||
-				!macmix_is_settable(device, address)) {
+		if (!macmix_is_writable(device, address)) {
 			continue;
 		}
 		os_status = AudioObjectSetPropertyData(
@@ -841,10 +812,6 @@ type coreAudioBackend struct{}
 // NewBackend returns the native Core Audio backend.
 func NewBackend() audio.Backend { return coreAudioBackend{} }
 
-func usableSoftwareControl(hasProperty, settable int) bool {
-	return hasProperty != 0 && settable != 0
-}
-
 // allMuted reports whether an output is silent: every mute control it has is
 // on. With only some channels muted, sound still comes out.
 func allMuted(muted, controls int) bool {
@@ -897,11 +864,11 @@ func (coreAudioBackend) List(ctx context.Context) ([]audio.Device, error) {
 			IsDefaultOutput: item.is_default_output != 0,
 			Output:          &audio.OutputState{Channels: int(item.output_channels)},
 		}
-		if usableSoftwareControl(int(item.has_volume), int(item.volume_settable)) {
+		if item.has_volume != 0 {
 			volume := float64(item.volume)
 			device.Output.Volume = &volume
 		}
-		if usableSoftwareControl(int(item.mute_controls), int(item.mute_settable)) {
+		if item.mute_controls > 0 {
 			muted := allMuted(int(item.muted_controls), int(item.mute_controls))
 			device.Output.Muted = &muted
 		}
