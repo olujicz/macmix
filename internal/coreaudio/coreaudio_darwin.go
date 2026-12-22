@@ -13,6 +13,7 @@ package coreaudio
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <limits.h>
 
 typedef struct {
 	char *uid;
@@ -180,7 +181,9 @@ static OSStatus macmix_read_string(
 }
 
 // macmix_count_channels adds up the channels in a buffer list of size bytes.
-// It rejects a list that claims more buffers than those bytes can hold.
+// It rejects a list that claims more buffers than those bytes can hold, and a
+// total that does not fit an int, so a count is never negative: callers size
+// arrays and loops by it.
 static OSStatus macmix_count_channels(
 		const AudioBufferList *list, UInt32 size, int *channels) {
 	const size_t header = offsetof(AudioBufferList, mBuffers);
@@ -199,7 +202,12 @@ static OSStatus macmix_count_channels(
 		return kAudioHardwareBadPropertySizeError;
 	}
 	for (UInt32 index = 0; index < list->mNumberBuffers; index++) {
-		*channels += (int)list->mBuffers[index].mNumberChannels;
+		UInt32 more = list->mBuffers[index].mNumberChannels;
+		if (more > (UInt32)(INT_MAX - *channels)) {
+			*channels = 0;
+			return kAudioHardwareBadPropertySizeError;
+		}
+		*channels += (int)more;
 	}
 	return noErr;
 }
