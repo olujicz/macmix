@@ -227,10 +227,11 @@ the volume keys, or another app appear on their own, and so do devices you
 plug in or connect. It also checks for changes on a timer, in case Core Audio
 stops sending notices.
 
-Keys you press while a change is still being written are **not lost**. Volume
+Keys you press while a change is still being written **wait their turn**. Volume
 keys add up, and `m`, `Enter`, or `r` run once the write finishes, on the
 output that was focused when you pressed them. You can move focus to another
-output while a change is being written.
+output while a change is being written. If the write fails, MacMix shows the
+error and drops any waiting `m`, `Enter`, or `r`, so press them again.
 
 Some outputs, such as many HDMI and DisplayPort monitors, have a **fixed
 volume** that macOS cannot change. The mixer still lists them, marked `⊘`
