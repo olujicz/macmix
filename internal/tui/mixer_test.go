@@ -361,6 +361,25 @@ func TestFailedVolumeActionKeepsLaterQueuedEdits(t *testing.T) {
 	}
 }
 
+// Rolling back a failed write returns to the last level that was written, not
+// to the one from before the whole run of key presses.
+func TestFailedWriteRollsBackToTheLastWrittenVolume(t *testing.T) {
+	fake := &fakeBackend{}
+	m := model{client: fake, devices: []audio.Device{output("speakers", alive(), vol(0.5))}}
+
+	m, first := update(t, m, keyPress(tea.KeyUp))
+	m, _ = update(t, m, keyPress(tea.KeyUp))
+	m, second := update(t, m, first())
+	if second == nil {
+		t.Fatal("the queued volume was not sent")
+	}
+	fake.setVolumeErr = errors.New("write failed")
+	m, _ = update(t, m, second(), devicesMsg{err: errors.New("list devices failed")})
+	if got := shownPercent(m.devices[0]); got != 55 {
+		t.Fatalf("volume after rollback = %d%%, want the written 55%%", got)
+	}
+}
+
 func TestFailedWriteDropsQueuedActionsAndKeepsTheError(t *testing.T) {
 	writeErr := errors.New("write failed")
 	m := model{
@@ -373,7 +392,7 @@ func TestFailedWriteDropsQueuedActionsAndKeepsTheError(t *testing.T) {
 	if len(failed.actions) != 0 {
 		t.Fatal("queued actions survived a failed write")
 	}
-	next, cmd := update(t, failed, devicesMsg{devices: m.devices, status: writeErr})
+	next, cmd := update(t, failed, devicesMsg{devices: m.devices})
 	if cmd != nil || next.err == nil {
 		t.Fatalf("after failed write: cmd=%v err=%v, want the error kept and nothing run", cmd != nil, next.err)
 	}
@@ -447,8 +466,7 @@ func TestQueuedVolumeIsKeptPerOutput(t *testing.T) {
 }
 
 func TestQueuedVolumeWriteKeepsEarlierActionError(t *testing.T) {
-	// A failed write refreshes with its error as status, and that refresh
-	// sends the edit queued for another output. The queued write succeeding
+	// The refresh after a failed write sends the edit queued for another output. The queued write succeeding
 	// must not wipe the error before the user has seen it.
 	wantErr := errors.New("volume write failed")
 	devices := []audio.Device{output("speakers", alive(), vol(0.5)), output("headphones", alive(), vol(0.5))}
@@ -460,7 +478,7 @@ func TestQueuedVolumeWriteKeepsEarlierActionError(t *testing.T) {
 		volumeBaselines: map[string]float64{"headphones": 0.5},
 	}
 
-	refreshed, send := update(t, m, devicesMsg{devices: devices, status: wantErr})
+	refreshed, send := update(t, m, actionMsg{err: wantErr}, devicesMsg{devices: devices})
 	if send == nil {
 		t.Fatal("refresh did not send the queued volume")
 	}
@@ -688,28 +706,64 @@ func TestBackgroundRefreshKeepsActionError(t *testing.T) {
 	}
 }
 
-// An action error the user has not dismissed outlives a failed device list,
-// whether that list is the recovery refresh or a later poll.
+// An action error the user has not dismissed outlives failed device lists, even
+// when an earlier list error was on screen before the action failed.
 func TestFailedRefreshKeepsActionError(t *testing.T) {
 	devices := []audio.Device{output("speakers", alive(), vol(0.5))}
 	actionErr := errors.New("set volume failed")
 	listErr := errors.New("list devices failed")
 
-	for name, failed := range map[string]devicesMsg{
-		"recovery refresh": {err: listErr, status: actionErr},
-		"later poll":       {err: listErr},
+	m, _ := update(t, model{client: &fakeBackend{}, devices: devices},
+		devicesMsg{err: listErr},
+		actionMsg{err: actionErr},
+	)
+	for _, step := range []struct {
+		name string
+		msg  devicesMsg
+	}{
+		{"failed recovery refresh", devicesMsg{err: listErr}},
+		{"failed poll", devicesMsg{err: listErr}},
+		{"good refresh", devicesMsg{devices: devices}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			m := model{client: &fakeBackend{}, devices: devices, err: actionErr}
-			m, _ = update(t, m, failed)
-			if !errors.Is(m.err, actionErr) {
-				t.Fatalf("err after the failed refresh = %v, want the action error", m.err)
-			}
-			m, _ = update(t, m, devicesMsg{devices: devices})
-			if !errors.Is(m.err, actionErr) {
-				t.Fatalf("err after the next good refresh = %v, want the action error", m.err)
-			}
-		})
+		m, _ = update(t, m, step.msg)
+		if !errors.Is(m.err, actionErr) {
+			t.Fatalf("err after the %s = %v, want the action error", step.name, m.err)
+		}
+	}
+}
+
+// An error dismissed while the recovery refresh is still running stays
+// dismissed, whether that refresh works or fails.
+func TestRecoveryRefreshKeepsActionErrorDismissed(t *testing.T) {
+	devices := []audio.Device{output("speakers", alive(), vol(0.5)), output("headphones", alive(), vol(0.5))}
+	listErr := errors.New("list devices failed")
+
+	for name, want := range map[string]error{"refresh works": nil, "refresh fails": listErr} {
+		m, recovery := update(t, model{client: &fakeBackend{listErr: want}, devices: devices},
+			actionMsg{err: errors.New("set volume failed")})
+		m, _ = update(t, m, keyPress(tea.KeyRight), recovery())
+		if !errors.Is(m.err, want) {
+			t.Errorf("%s: err = %v, want %v", name, m.err, want)
+		}
+	}
+}
+
+// A failed refresh drops the keys waiting behind it, as a failed write does;
+// running them would clear the error before the user has seen it.
+func TestFailedRefreshDropsQueuedActions(t *testing.T) {
+	listErr := errors.New("list devices failed")
+	m := model{
+		client:  &fakeBackend{},
+		loading: true,
+		devices: []audio.Device{output("speakers", alive(), vol(0.5), withMute(false))},
+	}
+
+	failed, cmd := update(t, m, keyPress('m'), devicesMsg{err: listErr})
+	if cmd != nil || len(failed.actions) != 0 {
+		t.Fatalf("after failed refresh: cmd=%v actions=%v, want nothing run or waiting", cmd != nil, failed.actions)
+	}
+	if !errors.Is(failed.err, listErr) {
+		t.Fatalf("err = %v, want the list error kept", failed.err)
 	}
 }
 

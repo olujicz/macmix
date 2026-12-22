@@ -145,7 +145,6 @@ func (q volumeQueue) pop() (volumeRequest, volumeQueue, bool) {
 type devicesMsg struct {
 	devices []audio.Device
 	err     error
-	status  error
 }
 
 type actionMsg struct {
@@ -183,12 +182,14 @@ func NewModel(client audio.Backend) tea.Model { return newModel(client) }
 
 func (m *model) clearStatus() {
 	m.err = nil
+	m.listFailed = false
 	m.notice = ""
 	m.level = statusNone
 }
 
 func (m *model) setNotice(message string, level statusLevel) {
 	m.err = nil
+	m.listFailed = false
 	m.notice = message
 	m.level = level
 }
@@ -275,16 +276,12 @@ func (m *model) backgroundRefresh() tea.Cmd {
 }
 
 func (m model) refreshCmd() tea.Cmd {
-	return m.refreshCmdWithStatus(nil)
-}
-
-func (m model) refreshCmdWithStatus(status error) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), commandLimit)
 		defer cancel()
 		devices, err := client.List(ctx)
-		return devicesMsg{devices: devices, err: err, status: status}
+		return devicesMsg{devices: devices, err: err}
 	}
 }
 
@@ -446,28 +443,24 @@ func (m model) handleDevices(message devicesMsg) (tea.Model, tea.Cmd) {
 	if message.err != nil {
 		// An action error the user has not dismissed matters more than this
 		// one, which comes back on the next poll if it persists.
-		switch {
-		case message.status != nil:
-			m.err = message.status
-			m.listFailed = false
-		case m.err == nil || m.listFailed:
+		if m.err == nil || m.listFailed {
 			m.err = message.err
 			m.listFailed = true
 		}
+		// Waiting actions are dropped as they are after a failed write.
+		m.actions = nil
 		m.notice = ""
 		m.level = statusNone
 		return m, m.dequeueNext()
 	}
 
-	if message.status != nil {
-		m.err = message.status
-	} else if m.listFailed {
+	if m.listFailed {
 		m.err = nil
 	}
 	m.listFailed = false
 	m.setDevices(message.devices)
 	m.reapplyPendingVolumes()
-	if message.status == nil && m.notice == "" {
+	if m.notice == "" {
 		m.level = statusNone
 	}
 	return m, m.dequeueNext()
@@ -500,10 +493,11 @@ func (m model) handleAction(message actionMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.refreshCmd(), clearNoticeAfter(message.notice))
 }
 
-// recoverFromFailedAction rolls back the optimistic previews and refreshes,
-// carrying err as the status so the refresh shows it.
+// recoverFromFailedAction shows err, rolls back the optimistic previews and
+// refreshes. The refresh leaves err alone, so it stays until the user acts.
 func (m *model) recoverFromFailedAction(err error) tea.Cmd {
 	m.err = err
+	m.listFailed = false
 	m.restorePendingVolumes()
 	m.restoreOptimisticMute()
 	if m.inFlightVolume != nil && !m.hasQueuedVolumeFor(m.inFlightVolume.uid) {
@@ -520,7 +514,7 @@ func (m *model) recoverFromFailedAction(err error) tea.Cmd {
 	m.level = statusNone
 	m.loading = true
 	m.busyUID = ""
-	return m.refreshCmdWithStatus(err)
+	return m.refreshCmd()
 }
 
 func (m model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -760,7 +754,10 @@ func (m *model) finishVolumeRequest(request volumeRequest) {
 	if m.inFlightVolume != nil && *m.inFlightVolume == request {
 		m.inFlightVolume = nil
 	}
-	if !m.hasQueuedVolumeFor(request.uid) {
+	if m.hasQueuedVolumeFor(request.uid) {
+		// The next write rolls back to this one, not to the level before it.
+		m.volumeBaselines[request.uid] = float64(request.percent) / 100
+	} else {
 		delete(m.volumeBaselines, request.uid)
 	}
 }

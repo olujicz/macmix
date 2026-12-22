@@ -22,12 +22,13 @@ type fakeBackend struct {
 	mutedTo       bool
 	writes        []volumeRequest
 
+	listErr       error
 	setDefaultErr error
 	setVolumeErr  error
 	setMuteErr    error
 }
 
-func (f *fakeBackend) List(context.Context) ([]audio.Device, error) { return nil, nil }
+func (f *fakeBackend) List(context.Context) ([]audio.Device, error) { return nil, f.listErr }
 
 func (f *fakeBackend) SetDefaultOutput(_ context.Context, uid string) error {
 	f.setDefaultUID = uid
