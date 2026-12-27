@@ -502,13 +502,31 @@ priv fn edit_distance(from: str, to: str) -> u64 {
     previous[b.len()]
 }
 
-/// Every name a command answers to, each followed by the name to suggest.
-priv const COMMANDS: [(str, str); 19] = [
-    ("status", "status"), ("st", "status"), ("list", "list"), ("ls", "list"), ("outputs", "list"),
-    ("volume", "volume"), ("vol", "volume"), ("up", "up"), ("louder", "up"), ("down", "down"),
-    ("quieter", "down"), ("mute", "mute"), ("unmute", "unmute"), ("toggle", "toggle"), ("use", "use"),
-    ("switch", "use"), ("completion", "completion"), ("help", "help"), ("version", "version"),
+@derive(std.Eq, Copy)
+priv enum Command { Status, List, Volume, Up, Down, Mute, Unmute, Toggle, Use, Completion, Help, Version }
+
+/// Every name a command answers to. The first name of each is the one to suggest.
+priv const COMMANDS: [(str, Command); 19] = [
+    ("status", .Status), ("st", .Status), ("list", .List), ("ls", .List), ("outputs", .List),
+    ("volume", .Volume), ("vol", .Volume), ("up", .Up), ("louder", .Up), ("down", .Down),
+    ("quieter", .Down), ("mute", .Mute), ("unmute", .Unmute), ("toggle", .Toggle), ("use", .Use),
+    ("switch", .Use), ("completion", .Completion), ("help", .Help), ("version", .Version),
 ]
+
+priv fn command_named(name: str) -> Option<Command> {
+    for entry in COMMANDS {
+        if entry.0 == name { return .Some(entry.1) }
+    }
+    .None
+}
+
+/// The name to suggest for a command.
+priv fn main_name(command: Command) -> str {
+    for entry in COMMANDS {
+        if entry.1 == command { return entry.0.clone() }
+    }
+    ""
+}
 
 /// The command closest to a typo, or "".
 priv fn suggest_command(name: str) -> str {
@@ -517,7 +535,7 @@ priv fn suggest_command(name: str) -> str {
     for entry in COMMANDS {
         let distance = edit_distance(name, entry.0)
         if distance < best_distance {
-            best = entry.1.clone()
+            best = main_name(entry.1)
             best_distance = distance
         }
     }
@@ -535,35 +553,25 @@ pub fn execute_for(args: Vec<str>, colour: bool) -> str needs { macmix.audio.Bac
 
     let name = std.text.lower(flags.positional[0])
     let given = rest(flags.positional, 1)
-    let text = if name == "status" || name == "st" {
-        status(flags, given)?
-    } else if name == "list" || name == "ls" || name == "outputs" {
-        list(flags, given)?
-    } else if name == "volume" || name == "vol" {
-        volume(flags, given)?
-    } else if name == "up" || name == "louder" {
-        step(flags, given, 1)?
-    } else if name == "down" || name == "quieter" {
-        step(flags, given, -1)?
-    } else if name == "mute" {
-        set_mute(flags, "mute", given, .On)?
-    } else if name == "unmute" {
-        set_mute(flags, "unmute", given, .Off)?
-    } else if name == "toggle" {
-        set_mute(flags, "toggle", given, .Toggle)?
-    } else if name == "use" || name == "switch" {
-        use_output(flags, given)?
-    } else if name == "completion" {
-        completion(given)?
-    } else if name == "help" {
-        help(colour)
-    } else if name == "version" {
-        "macmix $VERSION\n"
-    } else {
+    let .Some(command) = command_named(name) else {
         let suggestion = suggest_command(name)
         if suggestion.len() > 0 { usage("unknown command \"$name\". Did you mean \"$suggestion\"?")? }
         usage("unknown command \"$name\"")?
-        ""
+        return ""
+    }
+    let text = match command {
+        .Status => status(flags, given)?,
+        .List => list(flags, given)?,
+        .Volume => volume(flags, given)?,
+        .Up => step(flags, given, 1)?,
+        .Down => step(flags, given, -1)?,
+        .Mute => set_mute(flags, "mute", given, .On)?,
+        .Unmute => set_mute(flags, "unmute", given, .Off)?,
+        .Toggle => set_mute(flags, "toggle", given, .Toggle)?,
+        .Use => use_output(flags, given)?,
+        .Completion => completion(given)?,
+        .Help => help(colour),
+        .Version => "macmix $VERSION\n",
     }
     quiet(flags, text)
 }
