@@ -1,7 +1,35 @@
 # How the mixer works
 
-Run `macmix` with no arguments to open the mixer. The [README](../README.md#the-mixer)
-lists the keys and mouse actions.
+Run `macmix` with no arguments to open the mixer. Each output gets a column
+with a volume bar. The focused output has a heavy frame, and the line under the
+title shows its level, mute state, and channel count.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `↑` `k` `+` `=` | Volume up 5% |
+| `↓` `j` `-` `_` | Volume down 5% |
+| `Shift+↑` `K` | Volume up 1% |
+| `Shift+↓` `J` | Volume down 1% |
+| `PgUp` `PgDn` | Volume up or down 25% |
+| `Home` `End` | Full volume, or silence |
+| `0` to `9` | Set the volume to 0% to 90% |
+| `←` `h` `Shift+Tab` | Focus the previous output |
+| `→` `l` `Tab` | Focus the next output |
+| `d` | Focus the default output |
+| `Enter` | Make the focused output the default |
+| `m` `Space` | Mute or unmute the focused output |
+| `r` | Refresh the list of outputs |
+| `?` | Show help |
+| `q` `Ctrl+C` | Quit |
+| `Esc` | Quit, or close the help view |
+
+## Mouse
+
+- Scroll to change the focused output's volume by 5%.
+- Click a column to focus that output.
+- Click or drag on the focused output's bar to set the volume directly.
 
 ## Staying in sync
 

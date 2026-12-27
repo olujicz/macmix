@@ -11,8 +11,9 @@ changed, which tests you ran, and whether the change touches real audio.
 
 MacMix targets macOS 15 or later on Apple silicon. You need the Xcode Command
 Line Tools, [`just`](https://just.systems/), and the
-[Blood](https://github.com/anomalyco/blood) compiler. The [README](README.md#install)
-has the command that installs Blood. `package.blood` pins its version, and
+[Blood](https://github.com/anomalyco/blood) compiler. The
+[install guide](documentation/install.md#build-from-source) has the command that
+installs Blood. `package.blood` pins its version, and
 `just` finds it in `~/.blood/bin` even when that is not on your `PATH`.
 
 Blood is pre-alpha, and its syntax changes between versions. `blood guide`
@@ -53,8 +54,9 @@ Everything is in `src/`:
   that the other tests share are in `audio_tests.blood`.
 
 When you change a command, flag, or alias, update `cli_tests.blood`, the help
-text, the three completion scripts, and the README. When you change how the
-mixer works, update its tests, the README, and `documentation/mixer.md`.
+text, the three completion scripts, and `documentation/commands.md`. When you
+change how the mixer works, update its tests and `documentation/mixer.md`. Update
+the README too if it shows what you changed.
 
 ## Development checks
 
@@ -74,8 +76,8 @@ just test -k terminal
 ```
 
 To move to a newer Blood, change `toolchain` in `package.blood`, run
-`blood pkg update`, and update the version in the README and the installer
-commit in `.github/actions/setup-blood/action.yml`.
+`blood pkg update`, and update the version in `documentation/install.md` and the
+installer commit in `.github/actions/setup-blood/action.yml`.
 
 ## Releases
 
