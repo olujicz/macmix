@@ -50,7 +50,7 @@ List your outputs. The `●` marks the default:
 
 ```text
 $ macmix list
-1   PHL 276E8V           fixed volume
+1   Studio Display       fixed volume
 2 ● External Headphones  ███████░░░░░░░░░░░░░  35%  muted
 3   Mac mini Speakers    ████░░░░░░░░░░░░░░░░  20%
 ```
