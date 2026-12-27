@@ -78,12 +78,12 @@ pub fn run() -> u8 needs { macmix.audio.Backend, macmix.hal.Sys, macmix.hal.Watc
                     .Finished { failure, devices } => { finish(mut s, failure, move devices); true },
                 }
                 send_next(mut s, jobs)
-                if dirty { .Redraw } else { .None }
+                if ready_to_quit(s) { .Quit } else if dirty { .Redraw } else { .None }
             } },
             { mut s, ev, _ => {
                 let action = on_event(mut s, ev)
                 send_next(mut s, jobs)
-                action
+                if ready_to_quit(s) { .Quit } else { action }
             } },
         )
         std.sync.Channel.close(stop)

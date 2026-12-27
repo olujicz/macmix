@@ -94,6 +94,10 @@ title shows its level, mute state, and channel count.
 | `q` `Ctrl+C` | Quit |
 | `Esc` | Quit, or close the help view |
 
+Turning the volume up unmutes the output, as the `up` command does. If you quit
+while a change is still being written, MacMix finishes it first; press `q` again
+to skip any that are still waiting.
+
 With the mouse:
 
 - Scroll to change the focused output's volume by 5%.

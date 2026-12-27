@@ -265,3 +265,11 @@ test "a long name keeps both ends, measured in cells" {
     let lines = render_screen(state, 40, 24)
     assert std.text.str_width(lines[3]) == std.text.str_width(lines[15])
 }
+
+test "an error shows at every height" {
+    let state = loaded()
+    state.error = "it broke"
+    for height in 1..25 { assert std.text.contains(screen(state, 80, height), "✗ it broke") }
+    // The level is still there when three rows leave room for it.
+    assert std.text.contains(screen(state, 80, 3), "Speakers · 50%")
+}

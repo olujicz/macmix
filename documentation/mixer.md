@@ -18,6 +18,12 @@ output while a change is being written. If the write or a device refresh fails,
 MacMix shows the error and drops any waiting `m`, `Enter`, or `r`, so press
 them again.
 
+Turning the volume up, by key, wheel or drag, also **unmutes** the output, like
+the volume keys on a Mac keyboard. Turning it down does not.
+
+If you quit while changes are still waiting, the mixer writes them first and then
+closes. Press `q` again to skip the ones that have not started.
+
 ## Outputs without a volume or mute control
 
 Some outputs, such as many HDMI and DisplayPort monitors, have a **fixed

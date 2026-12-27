@@ -22,9 +22,9 @@ pub enum Msg {
 pub struct Request { priv uid: str, priv percent: u64 }
 
 @derive(std.Eq, Copy)
-pub enum ActionKind { Refresh, Mute, Switch }
+pub enum ActionKind { Refresh, Mute, Unmute, Switch }
 
-/// A refresh, mute or switch waiting for the write in flight to end.
+/// A refresh, mute, unmute or switch waiting for the write in flight to end.
 pub struct Pending { priv kind: ActionKind, priv uid: str }
 
 /// One backend call, carried out on the worker task.
@@ -75,6 +75,11 @@ pub struct State {
     priv loaded: bool
     /// The device list should be read as soon as nothing is in flight.
     priv reload: bool
+    /// A change was reported when the list could not be read. The list is read
+    /// again once the user's work is done, or the change would stay unseen.
+    priv stale: bool
+    /// Quit was pressed with writes still waiting. The mixer closes after them.
+    priv quitting: bool
     /// The call the worker is making now. One at a time.
     priv flight: Option<Flight>
     /// The level each previewed output had before, to roll back to on failure.
@@ -109,7 +114,7 @@ pub fn State.new() -> State {
     State {
         outputs: [], focus: "", error: "", list_failed: false, warning: "", notice: "", notice_age: 0, poll_age: 0, watched: true, light: false, help: false,
         window: 0, width: 80, height: 24, queued: [], actions: std.VecDeque.new(),
-        loaded: false, reload: false, flight: .None, baselines: [],
+        loaded: false, reload: false, stale: false, quitting: false, flight: .None, baselines: [],
         drag: .None,
     }
 }
@@ -217,9 +222,15 @@ priv fn listed(mut state: State, failure: str, move devices: Vec<macmix.audio.De
     reapply(mut state)
 }
 
-/// Core Audio reported a change from outside.
+/// Core Audio reported a change from outside. A read already under way may have
+/// passed the output that changed, so the change is remembered, not dropped.
 pub fn changed(mut state: State) {
-    if !pending_work(state) && state.drag is .None { request_load(mut state) }
+    if can_refresh(state) { request_load(mut state) } else { state.stale = true }
+}
+
+/// Nothing the user did would be overwritten by reading the device list.
+priv fn can_refresh(state: State) -> bool {
+    !pending_work(state) && state.drag is .None
 }
 
 /// One beat of the clock: retires a notice that has been read, and asks for the
@@ -239,9 +250,22 @@ pub fn tick(mut state: State) -> bool {
     if state.poll_age >= due {
         state.poll_age = 0
         // Never read over a preview or the write queued behind it.
-        changed(mut state)
+        if can_refresh(state) { request_load(mut state) }
     }
     dirty
+}
+
+/// Whether the output is muted once the actions already waiting have run.
+priv fn will_be_muted(state: State, at: u64) -> bool {
+    let .Some(muted) = state.outputs[at].muted else { return false }
+    let after = muted
+    for i in 0..state.actions.len() {
+        if state.actions.get(i) is .Some(waiting) && waiting.uid == state.outputs[at].uid {
+            if waiting.kind == .Mute { after = !after }
+            if waiting.kind == .Unmute { after = false }
+        }
+    }
+    after
 }
 
 priv fn change_volume(mut state: State, key: Key) {
@@ -262,6 +286,9 @@ priv fn change_volume(mut state: State, key: Key) {
         _ => current,
     }
     let target = std.num.clamp(wanted, 0, 100).to_u64()
+    // Turning it up unmutes, like the volume keys on a Mac keyboard, and does
+    // so at 100% too, where the level itself cannot rise.
+    if wanted > current && will_be_muted(state, at) { state.actions.push_back(Pending { kind: .Unmute, uid: uid.clone() }) }
     if target == now && state.flight is .None { return }
     if !has_request(state.baselines, uid) { state.baselines.push(Request { uid: uid.clone(), percent: now }) }
     // Show the level at once, so held keys keep pace with the keyboard, not
@@ -270,13 +297,40 @@ priv fn change_volume(mut state: State, key: Key) {
     put_request(mut state.queued, uid, target)
 }
 
+/// A volume, mute or switch the user asked for has not reached the output yet.
+priv fn unsaved(state: State) -> bool {
+    if state.queued.len() > 0 { return true }
+    for i in 0..state.actions.len() {
+        if state.actions.get(i) is .Some(waiting) && waiting.kind != .Refresh { return true }
+    }
+    if state.flight is .Some(flight) { !(flight is .List) } else { false }
+}
+
+/// Quits at once when every change is written, and otherwise after the last one,
+/// since the screen already shows them. A second press does not wait.
+priv fn quit(mut state: State) -> tui.Action {
+    if state.quitting || !unsaved(state) { return .Quit }
+    state.quitting = true
+    state.help = false
+    state.notice = "Finishing changes…"
+    state.notice_age = 0
+    .Redraw
+}
+
+/// The changes that quitting waited for are done.
+pub fn ready_to_quit(state: State) -> bool {
+    state.quitting && !unsaved(state)
+}
+
 /// Takes in one key. Nothing is written here: writes are queued, and
 /// next_job hands them out one at a time.
 pub fn act(mut state: State, key: Key) -> tui.Action {
+    // Nothing new may join the changes that quitting waits for.
+    if state.quitting { return if key is .Quit || key is .Escape { quit(mut state) } else { .None } }
     // Help takes the keyboard: nothing behind it may change while it is open.
     if state.help {
         match key {
-            .Quit => return .Quit,
+            .Quit => return quit(mut state),
             .Help => { state.help = false },
             .Escape => { state.help = false },
             _ => {},
@@ -287,8 +341,8 @@ pub fn act(mut state: State, key: Key) -> tui.Action {
     let count = state.outputs.len()
     let at = focus_index(state)
     match key {
-        .Quit => return .Quit,
-        .Escape => return .Quit,
+        .Quit => return quit(mut state),
+        .Escape => return quit(mut state),
         .Help => { state.help = true },
         .Refresh => {
             if !pending_work(state) {
@@ -334,6 +388,12 @@ priv fn start_mute(mut state: State, uid: str) -> Option<Job> {
     .Some(.Mute { uid: uid.clone(), muted: !previous })
 }
 
+/// Unmutes an output that was turned up, unless it is no longer muted.
+priv fn start_unmute(mut state: State, uid: str) -> Option<Job> {
+    if index_of(state, uid) is .Some(i) && state.outputs[i].muted is .Some(on) && on { return start_mute(mut state, uid) }
+    .None
+}
+
 priv fn start_switch(mut state: State, uid: str) -> Option<Job> {
     let .Some(i) = index_of(state, uid) else {
         state.warning = "No output is focused"
@@ -351,16 +411,18 @@ priv fn start_switch(mut state: State, uid: str) -> Option<Job> {
 
 priv fn start_list(mut state: State) -> Option<Job> {
     state.reload = false
+    state.stale = false
     state.flight = .Some(.List)
     .Some(.List)
 }
 
 /// The next call to make, if nothing is in flight: a wanted read of the device
 /// list, then the oldest queued volume, then the waiting actions in the order
-/// they were pressed.
+/// they were pressed. A change reported meanwhile is read last. Quitting reads
+/// nothing more: only the writes are worth waiting for.
 pub fn next_job(mut state: State) -> Option<Job> {
     if state.flight is .Some(_) { return .None }
-    if state.reload { return start_list(mut state) }
+    if state.reload && !state.quitting { return start_list(mut state) }
     if state.queued.len() > 0 {
         let uid = state.queued[0].uid.clone()
         let percent = state.queued[0].percent
@@ -372,12 +434,14 @@ pub fn next_job(mut state: State) -> Option<Job> {
         let .Some(next) = state.actions.pop_front() else { break }
         let Pending { kind, uid } = move next
         let job = match kind {
-            .Refresh => start_list(mut state),
+            .Refresh => if state.quitting { Option<Job>.None } else { start_list(mut state) },
             .Mute => start_mute(mut state, uid),
+            .Unmute => start_unmute(mut state, uid),
             .Switch => start_switch(mut state, uid),
         }
         if job is .Some(_) { return job }
     }
+    if state.stale && state.drag is .None && !state.quitting { return start_list(mut state) }
     .None
 }
 

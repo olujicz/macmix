@@ -24,7 +24,7 @@ test "the wheel changes the focused output" {
 test "a click focuses first, and only then sets the level on the bar" {
     // The first click on another output's bar moves focus and writes nothing.
     assert moused([(terminal.MOUSE_PRESS, 40, 4)]) == "uid-AirPods\u{202E} Pro|"
-    assert moused([(terminal.MOUSE_PRESS, 40, 4), (terminal.MOUSE_PRESS, 40, 4)]) == "uid-AirPods\u{202E} Pro|volume uid-AirPods\u{202E} Pro 100"
+    assert moused([(terminal.MOUSE_PRESS, 40, 4), (terminal.MOUSE_PRESS, 40, 4)]) == "uid-AirPods\u{202E} Pro|volume uid-AirPods\u{202E} Pro 100; mute uid-AirPods\u{202E} Pro false"
     assert moused([(terminal.MOUSE_PRESS, 20, 13)]) == "uid-Speakers|volume uid-Speakers 0"
     // The name under the bar focuses, but is not the bar.
     assert moused([(terminal.MOUSE_PRESS, 20, 16)]) == "uid-Speakers|"

@@ -76,7 +76,7 @@ test "focus starts on the default, wraps, and returns with d" {
 test "keys act on the focused output, not the default" {
     assert played([.VolumeBy { delta: 5 }]) == "uid-Speakers||volume uid-Speakers 55"
     assert played([.FocusNext, .VolumeBy { delta: -5 }]) == "uid-AirPods\u{202E} Pro||volume uid-AirPods\u{202E} Pro 15"
-    assert played([.FocusNext, .VolumeBy { delta: 5 }]) == "uid-AirPods\u{202E} Pro||volume uid-AirPods\u{202E} Pro 25"
+    assert played([.FocusNext, .VolumeBy { delta: 5 }]) == "uid-AirPods\u{202E} Pro||volume uid-AirPods\u{202E} Pro 25; mute uid-AirPods\u{202E} Pro false"
     assert played([.VolumeTo { level: 100 }, .VolumeBy { delta: -200 }]) == "uid-Speakers||volume uid-Speakers 100; volume uid-Speakers 0"
     assert played([.Mute]) == "uid-Speakers||mute uid-Speakers true"
     assert played([.FocusNext, .Mute]) == "uid-AirPods\u{202E} Pro||mute uid-AirPods\u{202E} Pro false"
@@ -334,4 +334,93 @@ test "a device list error clears with the next good read, and never hides a writ
     assert state.error == "broken uid-Speakers true"
     provide { macmix.audio.Backend.Fake } { load(mut state) }
     assert state.error == "broken uid-Speakers true"
+}
+
+test "turning a muted output up unmutes it; turning it down does not" {
+    let up = "volume uid-AirPods\u{202E} Pro 25; mute uid-AirPods\u{202E} Pro false"
+    assert played([.FocusNext, .VolumeBy { delta: 5 }]) == "uid-AirPods\u{202E} Pro||$up"
+    assert played([.FocusNext, .VolumeTo { level: 25 }]) == "uid-AirPods\u{202E} Pro||$up"
+    assert played([.FocusNext, .VolumeTo { level: 20 }]) == "uid-AirPods\u{202E} Pro||"
+    assert played([.FocusNext, .VolumeTo { level: 10 }]) == "uid-AirPods\u{202E} Pro||volume uid-AirPods\u{202E} Pro 10"
+
+    // At 100% the level cannot rise, but the key still unmutes.
+    let state = State.new()
+    receive(mut state, [macmix.audio.fake_output("Loud", true, .Some(100), .Some(true))])
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    assert next_job(mut state) is .Some(.Mute { muted, .. }) && !muted
+}
+
+test "held keys unmute once, and mute keys around them keep their order" {
+    let state = loaded()
+    let _ = act(mut state, .FocusNext)
+    for _ in 0..3 { let _ = act(mut state, .VolumeBy { delta: 5 }) }
+    assert state.actions.len() == 1
+    // Muted again after turning it up: it ends muted.
+    let _ = act(mut state, .Mute)
+    assert will_be_muted(state, 1)
+    // Turned up after a mute that has not run yet: it ends unmuted.
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    assert !will_be_muted(state, 1)
+    assert state.actions.len() == 3
+}
+
+test "a change reported during a read or a drag is read afterwards" {
+    provide { macmix.audio.Backend.Fake } {
+        let state = State.new()
+        load(mut state)
+        request_load(mut state)
+        let .Some(job) = next_job(mut state) else { assert false; return }
+        changed(mut state)
+        run_one(mut state, job)
+        let .Some(again) = next_job(mut state) else { assert false; return }
+        assert again is .List
+        run_one(mut state, again)
+        assert next_job(mut state) is .None
+
+        state.drag = .Some("uid-Speakers")
+        changed(mut state)
+        assert next_job(mut state) is .None
+        state.drag = .None
+        assert next_job(mut state) is .Some(.List)
+    }
+}
+
+test "quitting writes the changes already on screen first" {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    provide { macmix.audio.Backend.Recording(log) } {
+        let state = State.new()
+        load(mut state)
+        let _ = act(mut state, .VolumeBy { delta: 5 })
+        let .Some(first) = next_job(mut state) else { assert false; return }
+        let _ = act(mut state, .VolumeBy { delta: 5 })
+        let _ = act(mut state, .Mute)
+        let _ = act(mut state, .Refresh)
+        assert act(mut state, .Quit) == .Redraw
+        assert !ready_to_quit(state)
+        // Keys pressed after quit do nothing, but a second quit does not wait.
+        assert act(mut state, .VolumeBy { delta: 5 }) == .None
+        assert act(mut state, .Quit) == .Quit
+        run_one(mut state, first)
+        assert !ready_to_quit(state)
+        settle(mut state)
+        assert ready_to_quit(state)
+    }
+    let writes = macmix.audio.written(move log)
+    assert writes == "volume uid-Speakers 55; volume uid-Speakers 60; mute uid-Speakers true"
+}
+
+test "quitting never waits for a read, and a failed write does not hold it" {
+    let state = loaded()
+    request_load(mut state)
+    let _ = next_job(mut state)
+    let _ = act(mut state, .Refresh)
+    assert state.actions.len() == 1
+    assert act(mut state, .Quit) == .Quit
+
+    let failing = loaded()
+    let _ = act(mut failing, .Mute)
+    let _ = act(mut failing, .Switch)
+    assert act(mut failing, .Quit) == .Redraw
+    provide { macmix.audio.Backend.Fake } { settle(mut failing) }
+    assert ready_to_quit(failing)
 }

@@ -376,8 +376,11 @@ priv fn status_line(state: State) -> Vec<Span> {
 
 /// The focused output in two lines, for a terminal too short for bars.
 priv fn compact(state: State, at: u64, footer: Vec<Vec<Span>>, width: u64, height: u64) -> Vec<Vec<Span>> {
-    let lines: Vec<Vec<Span>> = [title_line(state, state.outputs[at].is_default, width)]
     let status = status_line(state)
+    // Below six rows the status has no line of its own, and an error matters
+    // more than the title.
+    let first = if height < 6 && status.len() > 0 { status.clone() } else { title_line(state, state.outputs[at].is_default, width) }
+    let lines: Vec<Vec<Span>> = [first]
     if height >= 8 { lines.push([]) }
     if height >= 5 {
         let count = state.outputs.len()
