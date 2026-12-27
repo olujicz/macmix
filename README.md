@@ -5,6 +5,8 @@ alsamixer-style mixer, or run one command such as `macmix up` or
 `macmix use airpods` and get your prompt back. It talks to Core Audio
 directly and needs no helper tools.
 
+![The MacMix mixer with four outputs, each with a volume bar. AirPods Pro is focused at 65%, USB Audio Interface is muted, and Studio Display has a fixed volume.](documentation/mixer.png)
+
 ```text
 $ macmix list
 1   PHL 276E8V           fixed volume
@@ -15,7 +17,8 @@ $ macmix list
 ## Install
 
 MacMix needs macOS, Go 1.26 or later, and the Xcode Command Line Tools
-(`xcode-select --install`).
+(`xcode-select --install`). It is built and tested on macOS 27. Go 1.26
+itself needs macOS 12 or later; MacMix is untested on versions before 27.
 
 ```sh
 go install github.com/olujicz/macmix/cmd/macmix@latest

@@ -9,7 +9,7 @@ body:
     attributes:
       label: OS version
       description: Which macOS version are you using?
-      placeholder: macOS 15.6
+      placeholder: macOS 27.3
     validations:
       required: true
 
@@ -18,7 +18,7 @@ body:
     attributes:
       label: MacMix version or commit
       description: Provide the release version or Git commit being tested.
-      placeholder: v0.1.0 or 9fd42e7
+      placeholder: v0.1.0 or a commit hash
     validations:
       required: true
 

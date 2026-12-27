@@ -16,7 +16,8 @@ import (
 	"github.com/olujicz/macmix/internal/tui"
 )
 
-// version is set at release time with -ldflags "-X main.version=...".
+// version overrides the reported version. It is empty unless a build sets it
+// with -ldflags "-X main.version=...".
 var version = ""
 
 func main() {
@@ -38,7 +39,7 @@ func main() {
 	}
 }
 
-// resolveVersion prefers the release-time version, then the module version Go
+// resolveVersion prefers the version override, then the module version Go
 // stamps into the binary (a tag, or a pseudo-version for a local build).
 func resolveVersion() string {
 	if version != "" {

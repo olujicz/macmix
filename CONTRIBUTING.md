@@ -71,8 +71,8 @@ golangci-lint run --fix ./...
 
 ## Audio and test safety
 
-The normal runtime path uses native Core Audio and must not depend on
-`audictl`. Do not add `audictl` as a runtime dependency or compatibility path.
+The normal runtime path uses native Core Audio and must not shell out to
+external tools.
 
 The default tests use deterministic backends and do not change real audio.
 Tests that exercise live Core Audio are opt-in because they can change the
