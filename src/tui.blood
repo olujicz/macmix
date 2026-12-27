@@ -35,6 +35,16 @@ pub enum Job {
     Switch { uid: str },
 }
 
+/// The backend call in flight, with what is needed to take in its result.
+pub enum Flight {
+    List,
+    Volume { uid: str, percent: u64 },
+    /// previous is the mute state to put back if the write fails.
+    Mute { uid: str, previous: bool },
+    /// name is the output's name, for the notice.
+    Switch { name: str },
+}
+
 pub struct State {
     outputs: Vec<macmix.audio.Device>
     /// The focused output, by UID so focus survives a device list change.
@@ -65,18 +75,10 @@ pub struct State {
     loaded: bool
     /// The device list should be read as soon as nothing is in flight.
     reload: bool
-    /// The call in flight reads the device list.
-    listing: bool
-    /// A call is in flight, for a write to flying_uid; flying_percent is set for a volume write.
-    busy: bool
-    flying_uid: str
-    flying_percent: Option<u64>
-    switch_name: str
+    /// The call the worker is making now. One at a time.
+    flight: Option<Flight>
     /// The level each previewed output had before, to roll back to on failure.
     baselines: Vec<Request>
-    mute_pending: bool
-    mute_uid: str
-    mute_previous: bool
     dragging: bool
     drag_uid: str
 }
@@ -124,8 +126,7 @@ pub fn new_state() -> State {
     State {
         outputs: [], focus: "", error: "", list_failed: false, warning: "", notice: "", notice_age: 0, poll_age: 0, watched: true, light: false, help: false,
         window: 0, width: 80, height: 24, queued: [], actions: std.VecDeque.new(),
-        loaded: false, reload: false, listing: false, busy: false, flying_uid: "", flying_percent: .None, switch_name: "",
-        baselines: [], mute_pending: false, mute_uid: "", mute_previous: false,
+        loaded: false, reload: false, flight: .None, baselines: [],
         dragging: false, drag_uid: "",
     }
 }
@@ -182,7 +183,7 @@ priv fn put_request(mut list: Vec<Request>, uid: str, percent: u64) {
 /// The user has work the backend has not finished. A background refresh must
 /// not run then: it would overwrite the preview and the write behind it.
 pub fn pending_work(state: State) -> bool {
-    state.busy || state.reload || state.queued.len() > 0 || state.actions.len() > 0
+    state.flight is .Some(_) || state.reload || state.queued.len() > 0 || state.actions.len() > 0
 }
 
 priv fn preview(mut state: State, uid: str, percent: u64) {
@@ -193,9 +194,10 @@ priv fn preview(mut state: State, uid: str, percent: u64) {
 
 /// Puts the levels still on their way back on top of a fresh device list.
 priv fn reapply(mut state: State) {
-    if state.busy && state.flying_percent is .Some(percent) {
-        let uid = state.flying_uid.clone()
-        preview(mut state, uid, percent)
+    if state.flight is .Some(.Volume { uid, percent }) {
+        let flying = uid.clone()
+        let level = percent
+        preview(mut state, flying, level)
     }
     for i in 0..state.queued.len() {
         let uid = state.queued[i].uid.clone()
@@ -277,7 +279,7 @@ priv fn change_volume(mut state: State, key: Key) {
         _ => current,
     }
     let target = std.num.clamp(wanted, 0, 100).to_u64()
-    if target == now && !state.busy { return }
+    if target == now && state.flight is .None { return }
     if !has_request(state.baselines, uid) { state.baselines.push(Request { uid: uid.clone(), percent: now }) }
     // Show the level at once, so held keys keep pace with the keyboard, not
     // with the round trip to Core Audio.
@@ -342,13 +344,8 @@ priv fn start_mute(mut state: State, uid: str) -> Option<Job> {
         state.warning = "${state.outputs[i].name} cannot be muted from software"
         return .None
     }
-    state.mute_pending = true
-    state.mute_uid = uid.clone()
-    state.mute_previous = previous
     state.outputs[i].muted = .Some(!previous)
-    state.busy = true
-    state.flying_uid = uid.clone()
-    state.flying_percent = .None
+    state.flight = .Some(.Mute { uid: uid.clone(), previous })
     // Write the state now on screen instead of toggling, so a mute changed
     // elsewhere since the last read cannot flip it the wrong way.
     .Some(.Mute { uid: uid.clone(), muted: !previous })
@@ -365,17 +362,13 @@ priv fn start_switch(mut state: State, uid: str) -> Option<Job> {
         state.notice_age = 0
         return .None
     }
-    state.busy = true
-    state.flying_uid = uid.clone()
-    state.flying_percent = .None
-    state.switch_name = name
+    state.flight = .Some(.Switch { name })
     .Some(.Switch { uid: uid.clone() })
 }
 
 priv fn start_list(mut state: State) -> Option<Job> {
     state.reload = false
-    state.busy = true
-    state.listing = true
+    state.flight = .Some(.List)
     .Some(.List)
 }
 
@@ -383,15 +376,13 @@ priv fn start_list(mut state: State) -> Option<Job> {
 /// list, then the oldest queued volume, then the waiting actions in the order
 /// they were pressed.
 pub fn next_job(mut state: State) -> Option<Job> {
-    if state.busy { return .None }
+    if state.flight is .Some(_) { return .None }
     if state.reload { return start_list(mut state) }
     if state.queued.len() > 0 {
         let uid = state.queued[0].uid.clone()
         let percent = state.queued[0].percent
         drop_request(mut state.queued, uid)
-        state.busy = true
-        state.flying_uid = uid.clone()
-        state.flying_percent = .Some(percent)
+        state.flight = .Some(.Volume { uid: uid.clone(), percent })
         return .Some(.Volume { uid, percent })
     }
     loop {
@@ -422,53 +413,56 @@ pub fn run_job(job: Job) -> Msg needs { macmix.audio.Backend } {
     .Finished { failure, devices }
 }
 
+/// Puts back what the screen showed before the failed write and the volume
+/// writes queued behind it.
+priv fn roll_back(mut state: State, flight: Flight) {
+    for i in 0..state.baselines.len() {
+        let previewed = state.baselines[i].uid.clone()
+        let before = state.baselines[i].percent
+        preview(mut state, previewed, before)
+    }
+    match flight {
+        .Volume { uid, .. } => {
+            if !has_request(state.queued, uid) { drop_request(mut state.baselines, uid) }
+        },
+        .Mute { uid, previous } => {
+            if index_of(state, uid) is .Some(i) { state.outputs[i].muted = .Some(previous) }
+        },
+        .List => {},
+        .Switch { .. } => {},
+    }
+}
+
 /// The call in flight ended. A failed write rolls the previews back, drops the
 /// waiting actions and stays on the status line until the next key.
 pub fn finish(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
-    if state.listing {
-        state.listing = false
-        state.busy = false
+    let .Some(flight) = state.flight.take() else { return }
+    if flight is .List {
         listed(mut state, failure, move devices)
         return
     }
-    let uid = state.flying_uid.clone()
-    let percent = state.flying_percent
-    let switched_to = state.switch_name.clone()
-    state.busy = false
-    state.flying_uid = ""
-    state.flying_percent = .None
-    state.switch_name = ""
     if failure.len() > 0 {
         clear_status(mut state)
         state.error = failure.clone()
-        for i in 0..state.baselines.len() {
-            let previewed = state.baselines[i].uid.clone()
-            let before = state.baselines[i].percent
-            preview(mut state, previewed, before)
-        }
-        if state.mute_pending {
-            if index_of(state, state.mute_uid) is .Some(i) { state.outputs[i].muted = .Some(state.mute_previous) }
-        }
-        state.mute_pending = false
-        if !has_request(state.queued, uid) {
-            drop_request(mut state.baselines, uid)
-        }
-        if state.queued.len() == 0 { state.baselines = [] }
+        roll_back(mut state, flight)
         // Running what was queued behind a failed write would clear the
         // error before anyone has read it.
         state.actions.clear()
         request_load(mut state)
         return
     }
-    state.mute_pending = false
-    if percent is .Some(level) {
-        // A later write to the same output rolls back to this level, not to
-        // the one before it.
-        if has_request(state.queued, uid) { put_request(mut state.baselines, uid, level) } else { drop_request(mut state.baselines, uid) }
-    }
-    if switched_to.len() > 0 {
-        state.notice = "Default output: $switched_to"
-        state.notice_age = 0
+    match flight {
+        .Volume { uid, percent } => {
+            // A later write to the same output rolls back to this level, not to
+            // the one before it.
+            if has_request(state.queued, uid) { put_request(mut state.baselines, uid, percent) } else { drop_request(mut state.baselines, uid) }
+        },
+        .Switch { name } => {
+            state.notice = "Default output: $name"
+            state.notice_age = 0
+        },
+        .List => {},
+        .Mute { .. } => {},
     }
     // More volume to send: read the result after the last write, not each one.
     if state.queued.len() > 0 { return }
