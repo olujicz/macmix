@@ -57,3 +57,7 @@ jobs:
 
       - name: Build
         run: go build -o "$RUNNER_TEMP/macmix" ./cmd/macmix
+
+      - name: Build the universal release binary
+        if: runner.os == 'macOS'
+        run: scripts/build-release.sh 0.0.0 "$RUNNER_TEMP/release"

@@ -64,6 +64,10 @@ uninstall:
 run *args:
     go run ./cmd/macmix {{ args }}
 
+# Build the universal release binary into ./dist, unsigned: just dist 1.2.3
+dist version:
+    scripts/build-release.sh {{ version }} dist
+
 # Delete build output
 clean:
-    rm -rf {{ build-dir }}
+    rm -rf {{ build-dir }} dist
