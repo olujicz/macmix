@@ -63,6 +63,11 @@ test "untrusted names lose their control and format characters" {
     assert printable_name("Zoran’s 音 🎧 Café") == "Zoran’s 音 🎧 Café"
 }
 
+test "an output with no visible name still gets one" {
+    let found = outputs([fake_output("\u{200B}", true, .None, .None), fake_output("", false, .None, .None), fake_output(" ", false, .None, .None)])
+    assert [device.name.clone() for device in found] == ["Unknown output", "Unknown output", "Unknown output"]
+}
+
 test "only live outputs are listed" {
     let gone = Device { alive: false, ..fake_output("Gone", false, .Some(50), .Some(false)) }
     assert [device.name.clone() for device in outputs([gone, fake_output("Here", true, .None, .None)])] == ["Here"]

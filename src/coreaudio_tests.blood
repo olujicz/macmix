@@ -30,7 +30,6 @@ test "the device list holds usable outputs" {
         let defaults: u64 = 0
         for device in devices {
             assert device.uid.len() > 0
-            assert device.name.len() > 0
             assert device.alive && device.channels > 0
             if device.volume is .Some(percent) { assert percent <= 100 }
             if device.is_default { defaults += 1 }

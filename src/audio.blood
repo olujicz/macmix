@@ -27,12 +27,14 @@ pub service Backend {
     fn set_mute(uid: str, muted: bool) fails { Failed };
 }
 
-/// The live outputs, in order, with every name made safe to print.
+/// The live outputs, in order, with every name made safe to print. A name
+/// with nothing left to see would be an output nobody can pick out.
 pub fn outputs(move devices: Vec<Device>) -> Vec<Device> {
     let kept: Vec<Device> = []
     for device in move devices {
         if device.alive && device.channels > 0 {
-            kept.push(Device { name: printable_name(device.name), ..device })
+            let name = printable_name(device.name)
+            kept.push(Device { name: if std.text.trim(name).len() > 0 { name } else { "Unknown output" }, ..device })
         }
     }
     kept
@@ -50,7 +52,8 @@ pub fn printable_name(name: str) -> str {
     clean
 }
 
-priv fn hidden(c: std.text.Char) -> bool {
+/// Whether the character is in Unicode Cc, Cf, Zl or Zp.
+pub fn hidden(c: std.text.Char) -> bool {
     let code: u32 = c
     for range in HIDDEN {
         if code >= range.0 && code <= range.1 { return true }

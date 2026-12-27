@@ -225,7 +225,7 @@ pub fn list() -> Vec<macmix.audio.Device> needs { Sys, Controls } fails { macmix
         let name = read_string(id, NAME, "reading the device name") ?? ""
         devices.push(macmix.audio.Device {
             uid,
-            name: if name.len() > 0 { name } else { "Unknown output" },
+            name,
             is_default: id == default,
             alive: true,
             channels,

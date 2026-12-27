@@ -216,3 +216,13 @@ test "help names the JSON flag and shows examples" {
         assert std.text.contains(text, "Examples\n  macmix up                         # louder by 5%\n")
     }
 }
+
+test "a typed apostrophe finds the exact name among similar ones" {
+    let found: Vec<macmix.audio.Device> = [macmix.audio.fake_output("Zoran’s AirPods", true, .Some(1), .None), macmix.audio.fake_output("Zoran’s AirPods Pro", false, .Some(1), .None)]
+    assert find_output(found, "zoran's airpods")? == 0
+    assert find_output(found, "Zoran’s AirPods")? == 0
+}
+
+test "JSON escapes hidden characters in a UID" {
+    assert json_text("a\u{9B}b\u{202E}c\u{2028}d\u{E0041}é") == "\"a\\u009bb\\u202ec\\u2028d\\udb40\\udc41é\""
+}

@@ -76,15 +76,31 @@ pub fn render_list(outputs: Vec<macmix.audio.Device>, colour: bool) -> str {
     out
 }
 
-/// A JSON string that is also safe inside HTML: <, > and & are escaped, as in
-/// every release so far.
+/// A JSON string that is also safe inside HTML and in a terminal: <, > and &
+/// are escaped, as in every release so far, and so is every hidden character,
+/// since a UID comes from the device and is not cleaned.
 priv fn json_text(text: str) -> str {
     let out = std.json.encode<str>(text)
     out = std.text.replace(out, "<", "\\u003c")
     out = std.text.replace(out, ">", "\\u003e")
     out = std.text.replace(out, "&", "\\u0026")
-    out = std.text.replace(out, "\u{2028}", "\\u2028")
-    std.text.replace(out, "\u{2029}", "\\u2029")
+    let safe = ""
+    for c in out.chars() {
+        if macmix.audio.hidden(c) { push_escaped(mut safe, c) } else { std.text.push_char(mut safe, c) }
+    }
+    safe
+}
+
+/// A character as a JSON escape, or as a surrogate pair when it needs one.
+priv fn push_escaped(mut out: str, c: std.text.Char) {
+    let code: u32 = c
+    if code < 0x10000 {
+        out.push("\\u${std.text.fmt_hex_u64(code.to_u64(), 4)}")
+        return
+    }
+    let above = code.to_u64() - 0x10000
+    out.push("\\u${std.text.fmt_hex_u64(0xD800 + (above >> 10), 4)}")
+    out.push("\\u${std.text.fmt_hex_u64(0xDC00 + (above & 0x3FF), 4)}")
 }
 
 /// One output as an indented JSON object. volume and muted are null when the
@@ -210,10 +226,14 @@ priv fn outputs() -> Vec<macmix.audio.Device> needs { macmix.audio.Backend } fai
     found
 }
 
-/// Folds case and the typographic apostrophe macOS puts in names such as
-/// "Zoran’s AirPods", so a typed ' still matches.
+/// Turns the typographic apostrophe macOS puts in names such as
+/// "Zoran’s AirPods" into a plain one, so a typed ' still matches.
+priv fn plain_quotes(text: str) -> str {
+    std.text.replace(text, "’", "'")
+}
+
 priv fn normalize(text: str) -> str {
-    std.text.lower(std.text.replace(text, "’", "'"))
+    std.text.lower(plain_quotes(text))
 }
 
 /// Resolves what a person typed to one output: the number from "macmix list",
@@ -237,7 +257,7 @@ pub fn find_output(found: Vec<macmix.audio.Device>, typed: str) -> u64 fails { U
     let named: Vec<str> = []
     let first_named: u64 = 0
     for i in 0..found.len() {
-        if std.text.eq_fold(found[i].name, query) {
+        if std.text.eq_fold(plain_quotes(found[i].name), plain_quotes(query)) {
             if named.len() == 0 { first_named = i }
             named.push("${i + 1}")
         }
