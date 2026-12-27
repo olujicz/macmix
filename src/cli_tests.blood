@@ -1,50 +1,5 @@
 namespace macmix.cli
 
-priv fn device(name: str, is_default: bool, volume: Option<u64>, muted: Option<bool>) -> macmix.audio.Device {
-    macmix.audio.Device { uid: "uid-$name", name: name.clone(), is_default, alive: true, channels: 2, volume, muted }
-}
-
-priv fn fixture() -> Vec<macmix.audio.Device> {
-    [
-        device("Speakers", true, .Some(50), .Some(false)),
-        device("AirPods\u{202E} Pro", false, .Some(20), .Some(true)),
-        device("HDMI", false, .None, .None),
-        macmix.audio.Device { uid: "mic", name: "Microphone", is_default: false, alive: true, channels: 0, volume: .None, muted: .None },
-    ]
-}
-
-/// A backend with no hardware behind it. It refuses every write, so a test
-/// that expects none fails loudly if one happens.
-layer macmix.audio.Backend.Fake: macmix.audio.Backend {
-    fn list() -> Vec<macmix.audio.Device> fails { macmix.audio.Failed } { fixture() }
-    fn set_default_output(uid: str) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "unexpected switch to $uid" } }
-    fn set_volume(uid: str, percent: u64) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "unexpected volume $percent on $uid" } }
-    fn set_mute(uid: str, muted: bool) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "unexpected mute $muted on $uid" } }
-}
-
-/// The same outputs, with every write recorded as one line.
-layer macmix.audio.Backend.Recording(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): macmix.audio.Backend {
-    fn list() -> Vec<macmix.audio.Device> fails { macmix.audio.Failed } { fixture() }
-    fn set_default_output(uid: str) fails { macmix.audio.Failed } {
-        std.sync.Shared.with_mutex(log) { mut lines => lines.push("use $uid") }
-    }
-    fn set_volume(uid: str, percent: u64) fails { macmix.audio.Failed } {
-        std.sync.Shared.with_mutex(log) { mut lines => lines.push("volume $uid $percent") }
-    }
-    fn set_mute(uid: str, muted: bool) fails { macmix.audio.Failed } {
-        std.sync.Shared.with_mutex(log) { mut lines => lines.push("mute $uid $muted") }
-    }
-}
-
-layer macmix.audio.Backend.Broken: macmix.audio.Backend {
-    fn list() -> Vec<macmix.audio.Device> fails { macmix.audio.Failed } {
-        fail macmix.audio.Failed { message: "reading the device list failed with OSStatus -1" }
-    }
-    fn set_default_output(uid: str) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "broken $uid" } }
-    fn set_volume(uid: str, percent: u64) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "broken $uid $percent" } }
-    fn set_mute(uid: str, muted: bool) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "broken $uid $muted" } }
-}
-
 /// Runs one command and returns what it prints, without colour.
 priv fn execute(args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
     execute_for(args, false)?
@@ -60,8 +15,7 @@ priv fn recorded(args: Vec<str>) -> str {
             Problem { message } => "problem: $message\n",
         }
     }
-    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
-    std.sync.Shared.release_mutex(move log)
+    let writes = macmix.audio.written(move log)
     "$printed[$writes]"
 }
 
@@ -104,16 +58,9 @@ test "a usage mistake exits 2 and a backend failure exits 1" {
     }
 }
 
-test "untrusted names lose their control and format characters" {
-    assert macmix.audio.printable_name("a\u{1B}[31mb\u{200B}c") == "a[31mbc"
-    assert macmix.audio.printable_name("a\u{85}b\u{61C}c\u{2028}d\u{2067}e\u{FFF9}f\u{E0041}g\u{180E}h") == "abcdefgh"
-    // Ordinary text in any script stays, accents and emoji included.
-    assert macmix.audio.printable_name("Zoran’s 音 🎧 Café") == "Zoran’s 音 🎧 Café"
-}
-
 test "a wide name keeps the list columns aligned" {
     assert std.text.str_width("音楽") == 4
-    let rows = std.text.split(render_list([device("音楽", true, .Some(50), .Some(false)), device("Mini", false, .Some(50), .Some(false))], false), "\n")
+    let rows = std.text.split(render_list([macmix.audio.fake_output("音楽", true, .Some(50), .Some(false)), macmix.audio.fake_output("Mini", false, .Some(50), .Some(false))], false), "\n")
     assert std.text.str_width(rows[0]) == std.text.str_width(rows[1])
     assert std.text.contains(rows[0], "音楽  █")
     assert std.text.contains(rows[1], "Mini  █")
@@ -173,7 +120,7 @@ test "use switches the default, and does nothing when it already is" {
 }
 
 test "an output is found by number, UID, name or words, and never guessed" {
-    let found = macmix.audio.outputs(fixture())
+    let found = macmix.audio.outputs(macmix.audio.fake_devices())
     assert find_output(found, "3")? == 2
     assert find_output(found, "uid-HDMI")? == 2
     assert find_output(found, "speakers")? == 0

@@ -1,7 +1,5 @@
 namespace macmix.screen
 
-/// Carries out the keys against the recording backend and returns the focused
-/// UID, the status line and one line per write.
 /// Sends every waiting write to the backend in turn, as the worker would.
 priv fn settle(mut state: State) needs { macmix.audio.Backend } {
     loop {
@@ -36,8 +34,7 @@ priv fn played(keys: Vec<Key>) -> str {
             settle(mut state)
         }
     }
-    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
-    std.sync.Shared.release_mutex(move log)
+    let writes = macmix.audio.written(move log)
     "${state.focus}|${state.error}${state.warning}|$writes"
 }
 
@@ -255,8 +252,7 @@ test "a key shows at once, and keys held during a write become one write" {
         settle(mut state)
         assert !pending_work(state)
     }
-    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
-    std.sync.Shared.release_mutex(move log)
+    let writes = macmix.audio.written(move log)
     assert writes == "volume uid-Speakers 55; volume uid-Speakers 70"
 }
 
@@ -278,8 +274,7 @@ test "moving focus during a write keeps every output's pending change" {
         run_one(mut state, first)
         settle(mut state)
     }
-    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
-    std.sync.Shared.release_mutex(move log)
+    let writes = macmix.audio.written(move log)
     assert writes == "volume uid-Speakers 55; volume uid-AirPods\u{202E} Pro 15; volume uid-Speakers 65; mute uid-AirPods\u{202E} Pro false"
 }
 
@@ -312,8 +307,7 @@ priv fn moused(events: Vec<(u8, u64, u64)>) -> str {
             settle(mut state)
         }
     }
-    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
-    std.sync.Shared.release_mutex(move log)
+    let writes = macmix.audio.written(move log)
     "${state.focus}|$writes"
 }
 
@@ -361,8 +355,7 @@ test "a drag ends when focus leaves its output" {
         let _ = mouse(mut state, terminal.MOUSE_SCROLL_UP, 0, 20, 4)
         settle(mut state)
     }
-    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
-    std.sync.Shared.release_mutex(move log)
+    let writes = macmix.audio.written(move log)
     assert writes == "volume uid-Speakers 56"
 }
 
@@ -555,10 +548,6 @@ priv fn receive(mut state: State, move devices: Vec<macmix.audio.Device>) {
     finish(mut state, "", move devices)
 }
 
-priv fn output(name: str, is_default: bool, volume: Option<u64>, muted: Option<bool>) -> macmix.audio.Device {
-    macmix.audio.Device { uid: "uid-$name", name: name.clone(), is_default, alive: true, channels: 2, volume, muted }
-}
-
 test "page keys move by a quarter" {
     assert key_for(terminal.Event.Key { code: terminal.KEY_PAGE_UP, mods: 0, kind: terminal.KEY_PRESS }) is .Some(.VolumeBy { delta }) && delta == 25
     assert key_for(terminal.Event.Key { code: terminal.KEY_PAGE_DOWN, mods: 0, kind: terminal.KEY_PRESS }) is .Some(.VolumeBy { delta }) && delta == -25
@@ -600,7 +589,7 @@ test "a slow device list never overwrites a key pressed meanwhile" {
 
 test "without a default output, focus stays where it is" {
     let state = State.new()
-    receive(mut state, [output("A", false, .Some(1), .None), output("B", false, .Some(2), .None), output("C", false, .Some(3), .None)])
+    receive(mut state, [macmix.audio.fake_output("A", false, .Some(1), .None), macmix.audio.fake_output("B", false, .Some(2), .None), macmix.audio.fake_output("C", false, .Some(3), .None)])
     assert state.focus == "uid-A"
     let _ = act(mut state, .FocusNext)
     let _ = act(mut state, .FocusDefault)
@@ -609,11 +598,11 @@ test "without a default output, focus stays where it is" {
     assert std.text.contains(screen(state, 80, 24), "! No default output available")
     assert std.text.contains(screen(state, 80, 24), "no default output")
     // The focused output went away: its place in the row keeps focus.
-    receive(mut state, [output("A", false, .Some(1), .None), output("C", false, .Some(3), .None)])
+    receive(mut state, [macmix.audio.fake_output("A", false, .Some(1), .None), macmix.audio.fake_output("C", false, .Some(3), .None)])
     assert state.focus == "uid-C"
-    receive(mut state, [output("A", false, .Some(1), .None)])
+    receive(mut state, [macmix.audio.fake_output("A", false, .Some(1), .None)])
     assert state.focus == "uid-A"
-    receive(mut state, [output("D", false, .Some(1), .None), output("E", true, .Some(3), .None)])
+    receive(mut state, [macmix.audio.fake_output("D", false, .Some(1), .None), macmix.audio.fake_output("E", true, .Some(3), .None)])
     assert state.focus == "uid-E"
 }
 
@@ -636,7 +625,7 @@ test "with no outputs every key says why it did nothing" {
 
 test "an output with a level but no mute control says so" {
     let state = State.new()
-    receive(mut state, [output("A", true, .Some(40), .None), output("B", false, .Some(40), .None), output("HDMI", false, .None, .None)])
+    receive(mut state, [macmix.audio.fake_output("A", true, .Some(40), .None), macmix.audio.fake_output("B", false, .Some(40), .None), macmix.audio.fake_output("HDMI", false, .None, .None)])
     let lines = render_screen(state, 80, 24)
     assert std.text.split(std.text.join(lines, "\n"), "mute n/a").len() == 3
     assert std.text.contains(lines[1], "MUTE N/A")
@@ -686,7 +675,7 @@ test "a long name keeps both ends, measured in cells" {
     }
     // Wide names leave the columns in line.
     let state = State.new()
-    receive(mut state, [output("音楽室のスピーカー音楽室", true, .Some(40), .Some(false)), output("B", false, .Some(40), .Some(false))])
+    receive(mut state, [macmix.audio.fake_output("音楽室のスピーカー音楽室", true, .Some(40), .Some(false)), macmix.audio.fake_output("B", false, .Some(40), .Some(false))])
     let lines = render_screen(state, 40, 24)
     assert std.text.str_width(lines[3]) == std.text.str_width(lines[15])
 }

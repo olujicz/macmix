@@ -1,0 +1,71 @@
+/// Outputs and backends without hardware, shared by the command and mixer tests.
+namespace macmix.audio
+
+pub fn fake_output(name: str, is_default: bool, volume: Option<u64>, muted: Option<bool>) -> Device {
+    Device { uid: "uid-$name", name: name.clone(), is_default, alive: true, channels: 2, volume, muted }
+}
+
+/// Three outputs and a microphone. The AirPods carry a hidden character in
+/// their name, as an untrusted device could.
+pub fn fake_devices() -> Vec<Device> {
+    [
+        fake_output("Speakers", true, .Some(50), .Some(false)),
+        fake_output("AirPods\u{202E} Pro", false, .Some(20), .Some(true)),
+        fake_output("HDMI", false, .None, .None),
+        Device { uid: "mic", name: "Microphone", is_default: false, alive: true, channels: 0, volume: .None, muted: .None },
+    ]
+}
+
+/// A backend with no hardware behind it. It refuses every write, so a test
+/// that expects none fails loudly if one happens.
+layer Backend.Fake: Backend {
+    fn list() -> Vec<Device> fails { Failed } { fake_devices() }
+    fn set_default_output(uid: str) fails { Failed } { fail Failed { message: "unexpected switch to $uid" } }
+    fn set_volume(uid: str, percent: u64) fails { Failed } { fail Failed { message: "unexpected volume $percent on $uid" } }
+    fn set_mute(uid: str, muted: bool) fails { Failed } { fail Failed { message: "unexpected mute $muted on $uid" } }
+}
+
+/// The same outputs, with every write recorded as one line.
+layer Backend.Recording(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Backend {
+    fn list() -> Vec<Device> fails { Failed } { fake_devices() }
+    fn set_default_output(uid: str) fails { Failed } {
+        std.sync.Shared.with_mutex(log) { mut lines => lines.push("use $uid") }
+    }
+    fn set_volume(uid: str, percent: u64) fails { Failed } {
+        std.sync.Shared.with_mutex(log) { mut lines => lines.push("volume $uid $percent") }
+    }
+    fn set_mute(uid: str, muted: bool) fails { Failed } {
+        std.sync.Shared.with_mutex(log) { mut lines => lines.push("mute $uid $muted") }
+    }
+}
+
+/// Every call fails.
+layer Backend.Broken: Backend {
+    fn list() -> Vec<Device> fails { Failed } {
+        fail Failed { message: "reading the device list failed with OSStatus -1" }
+    }
+    fn set_default_output(uid: str) fails { Failed } { fail Failed { message: "broken $uid" } }
+    fn set_volume(uid: str, percent: u64) fails { Failed } { fail Failed { message: "broken $uid $percent" } }
+    fn set_mute(uid: str, muted: bool) fails { Failed } { fail Failed { message: "broken $uid $muted" } }
+}
+
+/// Ends a recording and returns its writes, one after the other.
+pub fn written(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> str {
+    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
+    std.sync.Shared.release_mutex(move log)
+    writes
+}
+
+test "untrusted names lose their control and format characters" {
+    assert printable_name("a\u{1B}[31mb\u{200B}c") == "a[31mbc"
+    assert printable_name("a\u{85}b\u{61C}c\u{2028}d\u{2067}e\u{FFF9}f\u{E0041}g\u{180E}h") == "abcdefgh"
+    // Ordinary text in any script stays, accents and emoji included.
+    assert printable_name("Zoran’s 音 🎧 Café") == "Zoran’s 音 🎧 Café"
+}
+
+test "only live outputs are listed" {
+    let gone = Device { alive: false, ..fake_output("Gone", false, .Some(50), .Some(false)) }
+    assert [device.name.clone() for device in outputs([gone, fake_output("Here", true, .None, .None)])] == ["Here"]
+    // The microphone has no output channels.
+    assert [device.name.clone() for device in outputs(fake_devices())] == ["Speakers", "AirPods Pro", "HDMI"]
+}
