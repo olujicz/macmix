@@ -72,7 +72,7 @@ priv fn pressed(ev: terminal.Event, code: u32, mods: u8) -> bool {
     tui.matches_chord(tui.chord(code, mods), ev)
 }
 
-/// The key bindings. The README lists them.
+/// The key bindings. `documentation/mixer.md` lists them.
 pub fn key_for(ev: terminal.Event) -> Option<Key> {
     let shift = terminal.MOD_SHIFT
     if pressed(ev, terminal.KEY_UP, shift) || pressed(ev, 'K', 0) || pressed(ev, 'K', shift) || pressed(ev, 'k', shift) { return .Some(.VolumeBy { delta: FINE_STEP }) }
