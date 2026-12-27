@@ -1,0 +1,99 @@
+/// The running mixer: the screen, the clock, the change listener and the worker task.
+namespace macmix.screen
+
+/// Hands the next call, if one is due, to the worker.
+priv fn send_next(mut state: State, jobs: std.sync.Channel<Job>) {
+    let .Some(job) = next_job(mut state) else { return }
+    let _ = jobs.send(move job)
+}
+
+pub fn run() -> u8 needs { macmix.audio.Backend, macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    // Without change notifications the mixer still works: the clock reads the
+    // device list more often, and the failure never reaches the status line.
+    let watch: Option<macmix.hal.Watch> = try { .Some(macmix.hal.watch_open()?) } catch { macmix.audio.Failed { .. } => .None }
+    let config = tui.RunConfig { title: "MacMix" }
+    let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    // Keep the terminal's own background and text colour, so a light terminal
+    // stays light under the light palette.
+    let theme = rt.theme()
+    theme.base = tui.Color {}
+    theme.text = tui.InkPen {}
+    rt.set_theme(theme)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(16)
+    defer std.sync.Channel.release(inbox)
+    let jobs = std.sync.Channel.new<Job>(4)
+    defer std.sync.Channel.release(jobs)
+    let change_waker = wake.waker()
+    let done_waker = wake.waker()
+    let tick_waker = wake.waker()
+    let stop = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(stop)
+
+    let state = State.new()
+    state.watched = watch is .Some(_)
+    request_load(mut state)
+    send_next(mut state, jobs)
+    let status = scope {
+        let listener = fork {
+            loop {
+                let .Some(open) = watch else { break }
+                let woke = try { macmix.hal.watch_wait(open)?; true } catch { macmix.audio.Failed { .. } => false }
+                if inbox.send(if woke { .Changed } else { .WatchEnded }) is .Err(_) { break }
+                let _ = change_waker.wake()
+                if !woke { break }
+            }
+        }
+        // The clock stops the moment the stop channel closes, so quitting never waits.
+        let ticker = fork {
+            loop {
+                if !(stop.recv_timeout(TICK_MS * 1000000) is .Err(.Timeout)) { break }
+                if inbox.send(.Tick) is .Err(_) { break }
+                let _ = tick_waker.wake()
+            }
+        }
+        // One backend call at a time, off the screen's task, so a slow device
+        // never freezes the keyboard.
+        let worker = fork {
+            let listening: Vec<macmix.hal.Listening> = []
+            loop {
+                let next: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+                let .Some(job) = next else { break }
+                // Listen to outputs that appeared before reading them, so no
+                // change falls between the two.
+                if watch is .Some(open) && job is .List { macmix.hal.watch_sync(mut listening, open) }
+                if inbox.send(run_job(job)) is .Err(_) { break }
+                let _ = done_waker.wake()
+            }
+        }
+        let status = tui.run(
+            mut rt, mut state, config, wake, inbox,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move msg => {
+                let dirty = match msg {
+                    .Changed => { changed(mut s); false },
+                    .Tick => tick(mut s),
+                    .WatchEnded => { s.watched = false; changed(mut s); false },
+                    .Finished { failure, devices } => { finish(mut s, failure, move devices); true },
+                }
+                send_next(mut s, jobs)
+                if dirty { .Redraw } else { .None }
+            } },
+            { mut s, ev, _ => {
+                let action = on_event(mut s, ev)
+                send_next(mut s, jobs)
+                action
+            } },
+        )
+        std.sync.Channel.close(stop)
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(inbox)
+        if watch is .Some(open) { macmix.hal.watch_poke(open) }
+        std.tasks.Task.join_ok(move listener)
+        std.tasks.Task.join_ok(move ticker)
+        std.tasks.Task.join_ok(move worker)
+        status
+    }
+    if status == 0 { 0 } else { 1 }
+}

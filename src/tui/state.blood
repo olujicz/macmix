@@ -1,0 +1,453 @@
+/// The mixer: one column per output with a vertical bar, like alsamixer.
+/// Every action targets the focused output's UID, never "the default".
+///
+/// A key changes what is on screen at once and queues the write. One write is
+/// in flight at a time on a worker task; volume changes made meanwhile collapse
+/// into one per output, and mute, switch and refresh wait their turn.
+namespace macmix.screen
+
+pub enum Msg {
+    /// Core Audio reported a change made outside the mixer.
+    Changed,
+    /// A quarter of a second passed.
+    Tick,
+    /// Core Audio can no longer report changes, so the clock takes over.
+    WatchEnded,
+    /// The call in flight ended; failure is empty when it worked, and devices
+    /// holds what a list call read.
+    Finished { failure: str, devices: Vec<macmix.audio.Device> },
+}
+
+/// A volume level wanted for, or remembered about, one output.
+pub struct Request { priv uid: str, priv percent: u64 }
+
+@derive(std.Eq, Copy)
+pub enum ActionKind { Refresh, Mute, Switch }
+
+/// A refresh, mute or switch waiting for the write in flight to end.
+pub struct Pending { priv kind: ActionKind, priv uid: str }
+
+/// One backend call, carried out on the worker task.
+pub enum Job {
+    List,
+    Volume { uid: str, percent: u64 },
+    Mute { uid: str, muted: bool },
+    Switch { uid: str },
+}
+
+/// The backend call in flight, with what is needed to take in its result.
+pub enum Flight {
+    List,
+    Volume { uid: str, percent: u64 },
+    /// previous is the mute state to put back if the write fails.
+    Mute { uid: str, previous: bool },
+    /// name is the output's name, for the notice.
+    Switch { name: str },
+}
+
+pub struct State {
+    priv outputs: Vec<macmix.audio.Device>
+    /// The focused output, by UID so focus survives a device list change.
+    priv focus: str
+    priv error: str
+    /// The error came from reading the device list, so the next good read clears it.
+    priv list_failed: bool
+    /// Why a key did nothing. Unlike a notice it stays until the next key.
+    priv warning: str
+    priv notice: str
+    /// Ticks the notice has been shown for; it clears itself after NOTICE_TICKS.
+    priv notice_age: u64
+    /// Ticks since the device list was last read on the clock.
+    priv poll_age: u64
+    /// Core Audio tells us about changes, so the clock only has to catch what it misses.
+    priv watched: bool
+    /// The terminal has a light background.
+    priv light: bool
+    priv help: bool
+    /// The first output shown when the terminal is too narrow for all of them.
+    priv window: u64
+    priv width: u64
+    priv height: u64
+    /// Volume writes not yet sent, one per output, in the order first touched.
+    priv queued: Vec<Request>
+    priv actions: std.VecDeque<Pending>
+    /// The device list was read at least once, or tried.
+    priv loaded: bool
+    /// The device list should be read as soon as nothing is in flight.
+    priv reload: bool
+    /// The call the worker is making now. One at a time.
+    priv flight: Option<Flight>
+    /// The level each previewed output had before, to roll back to on failure.
+    priv baselines: Vec<Request>
+    /// The output whose bar is being dragged, by UID.
+    priv drag: Option<str>
+}
+
+@derive(Copy)
+pub enum Key {
+    VolumeBy { delta: i64 },
+    VolumeTo { level: i64 },
+    FocusPrevious,
+    FocusNext,
+    FocusDefault,
+    Switch,
+    Mute,
+    Refresh,
+    Help,
+    Escape,
+    Quit,
+}
+
+/// The clock beats every TICK_MS. A notice stays about 1.2 s; the device list is
+/// read every 5 s when Core Audio reports changes, and every second when it cannot.
+priv const TICK_MS: u64 = 250
+priv const NOTICE_TICKS: u64 = 5
+priv const WATCHED_POLL_TICKS: u64 = 20
+priv const UNWATCHED_POLL_TICKS: u64 = 4
+
+pub fn State.new() -> State {
+    State {
+        outputs: [], focus: "", error: "", list_failed: false, warning: "", notice: "", notice_age: 0, poll_age: 0, watched: true, light: false, help: false,
+        window: 0, width: 80, height: 24, queued: [], actions: std.VecDeque.new(),
+        loaded: false, reload: false, flight: .None, baselines: [],
+        drag: .None,
+    }
+}
+
+pub fn index_of(state: State, uid: str) -> Option<u64> {
+    state.outputs.find_index { output => output.uid == uid }
+}
+
+pub fn focus_index(state: State) -> Option<u64> {
+    index_of(state, state.focus)
+}
+
+priv fn default_index(state: State) -> Option<u64> {
+    state.outputs.find_index { output => output.is_default }
+}
+
+/// Keeps focus on the same output while it exists; failing that it goes to the
+/// default, and with no default it stays near position was.
+priv fn refocus(mut state: State, was: u64) {
+    if focus_index(state) is .Some(_) { return }
+    let count = state.outputs.len()
+    if count == 0 {
+        state.focus = ""
+        return
+    }
+    let at = if default_index(state) is .Some(i) { i } else { std.num.min(was, count - 1) }
+    state.focus = state.outputs[at].uid.clone()
+}
+
+priv fn clear_status(mut state: State) {
+    state.error = ""
+    state.list_failed = false
+    state.warning = ""
+    state.notice = ""
+}
+
+priv fn has_request(list: Vec<Request>, uid: str) -> bool {
+    list.find_index { request => request.uid == uid } is .Some(_)
+}
+
+priv fn drop_request(mut list: Vec<Request>, uid: str) {
+    list.retain { request => request.uid != uid }
+}
+
+/// Replaces the level kept for an output, or adds it at the end.
+priv fn put_request(mut list: Vec<Request>, uid: str, percent: u64) {
+    if list.find_index({ request => request.uid == uid }) is .Some(i) {
+        list[i].percent = percent
+    } else {
+        list.push(Request { uid: uid.clone(), percent })
+    }
+}
+
+/// The user has work the backend has not finished. A background refresh must
+/// not run then: it would overwrite the preview and the write behind it.
+pub fn pending_work(state: State) -> bool {
+    state.flight is .Some(_) || state.reload || state.queued.len() > 0 || state.actions.len() > 0
+}
+
+priv fn preview(mut state: State, uid: str, percent: u64) {
+    if index_of(state, uid) is .Some(i) && state.outputs[i].volume is .Some(_) {
+        state.outputs[i].volume = .Some(percent)
+    }
+}
+
+/// Puts the levels still on their way back on top of a fresh device list.
+priv fn reapply(mut state: State) {
+    if state.flight is .Some(.Volume { uid, percent }) {
+        let flying = uid.clone()
+        let level = percent
+        preview(mut state, flying, level)
+    }
+    for i in 0..state.queued.len() {
+        let uid = state.queued[i].uid.clone()
+        let percent = state.queued[i].percent
+        preview(mut state, uid, percent)
+    }
+}
+
+/// Asks for the outputs to be read again. The worker does it, so a device that
+/// is slow to answer never freezes the keyboard.
+pub fn request_load(mut state: State) {
+    state.reload = true
+}
+
+/// Takes in what the worker read, or why it could not.
+priv fn listed(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
+    state.loaded = true
+    if failure.len() > 0 {
+        // An error from a write, not yet read, matters more than this one.
+        if state.error.len() == 0 || state.list_failed {
+            state.error = "could not read audio outputs: $failure"
+            state.list_failed = true
+        }
+        state.actions.clear()
+        state.warning = ""
+        state.notice = ""
+        return
+    }
+    if state.list_failed { state.error = "" }
+    state.list_failed = false
+    let was = focus_index(state) ?? 0
+    state.outputs = macmix.audio.outputs(move devices)
+    refocus(mut state, was)
+    reapply(mut state)
+}
+
+/// Core Audio reported a change from outside.
+pub fn changed(mut state: State) {
+    if !pending_work(state) && state.drag is .None { request_load(mut state) }
+}
+
+/// One beat of the clock: retires a notice that has been read, and asks for the
+/// device list again when it is due. Returns whether the screen changed.
+pub fn tick(mut state: State) -> bool {
+    let dirty = false
+    if state.notice.len() > 0 {
+        state.notice_age = state.notice_age + 1
+        if state.notice_age >= NOTICE_TICKS {
+            state.notice = ""
+            state.notice_age = 0
+            dirty = true
+        }
+    }
+    state.poll_age = state.poll_age + 1
+    let due = if state.watched { WATCHED_POLL_TICKS } else { UNWATCHED_POLL_TICKS }
+    if state.poll_age >= due {
+        state.poll_age = 0
+        // Never read over a preview or the write queued behind it.
+        changed(mut state)
+    }
+    dirty
+}
+
+priv fn change_volume(mut state: State, key: Key) {
+    let .Some(at) = focus_index(state) else {
+        state.warning = "Volume unavailable for the focused output"
+        return
+    }
+    let name = state.outputs[at].name.clone()
+    let uid = state.outputs[at].uid.clone()
+    let .Some(now) = state.outputs[at].volume else {
+        state.warning = "$name has a fixed volume. Change it on the device itself"
+        return
+    }
+    let current = now.to_i64()
+    let wanted = match key {
+        .VolumeBy { delta } => current + delta,
+        .VolumeTo { level } => level,
+        _ => current,
+    }
+    let target = std.num.clamp(wanted, 0, 100).to_u64()
+    if target == now && state.flight is .None { return }
+    if !has_request(state.baselines, uid) { state.baselines.push(Request { uid: uid.clone(), percent: now }) }
+    // Show the level at once, so held keys keep pace with the keyboard, not
+    // with the round trip to Core Audio.
+    state.outputs[at].volume = .Some(target)
+    put_request(mut state.queued, uid, target)
+}
+
+/// Takes in one key. Nothing is written here: writes are queued, and
+/// next_job hands them out one at a time.
+pub fn act(mut state: State, key: Key) -> tui.Action {
+    // Help takes the keyboard: nothing behind it may change while it is open.
+    if state.help {
+        match key {
+            .Quit => return .Quit,
+            .Help => { state.help = false },
+            .Escape => { state.help = false },
+            _ => {},
+        }
+        return .Redraw
+    }
+    clear_status(mut state)
+    let count = state.outputs.len()
+    let at = focus_index(state)
+    match key {
+        .Quit => return .Quit,
+        .Escape => return .Quit,
+        .Help => { state.help = true },
+        .Refresh => {
+            if !pending_work(state) {
+                request_load(mut state)
+            } else if !(state.actions.back() is .Some(last) && last.kind == .Refresh) {
+                state.actions.push_back(Pending { kind: .Refresh, uid: "" })
+            }
+        },
+        .FocusDefault => {
+            if default_index(state) is .Some(i) {
+                state.focus = state.outputs[i].uid.clone()
+            } else {
+                state.warning = "No default output available"
+            }
+        },
+        .FocusPrevious => {
+            if at is .Some(i) && count > 0 { state.focus = state.outputs[(i + count - 1) % count].uid.clone() }
+        },
+        .FocusNext => {
+            if at is .Some(i) && count > 0 { state.focus = state.outputs[(i + 1) % count].uid.clone() }
+        },
+        // Queued against the output focused now, wherever focus is when it runs.
+        .Mute => { state.actions.push_back(Pending { kind: .Mute, uid: state.focus.clone() }) },
+        .Switch => { state.actions.push_back(Pending { kind: .Switch, uid: state.focus.clone() }) },
+        _ => change_volume(mut state, key),
+    }
+    .Redraw
+}
+
+priv fn start_mute(mut state: State, uid: str) -> Option<Job> {
+    let .Some(i) = index_of(state, uid) else {
+        state.warning = "Mute unavailable for the focused output"
+        return .None
+    }
+    let .Some(previous) = state.outputs[i].muted else {
+        state.warning = "${state.outputs[i].name} cannot be muted from software"
+        return .None
+    }
+    state.outputs[i].muted = .Some(!previous)
+    state.flight = .Some(.Mute { uid: uid.clone(), previous })
+    // Write the state now on screen instead of toggling, so a mute changed
+    // elsewhere since the last read cannot flip it the wrong way.
+    .Some(.Mute { uid: uid.clone(), muted: !previous })
+}
+
+priv fn start_switch(mut state: State, uid: str) -> Option<Job> {
+    let .Some(i) = index_of(state, uid) else {
+        state.warning = "No output is focused"
+        return .None
+    }
+    let name = state.outputs[i].name.clone()
+    if state.outputs[i].is_default {
+        state.notice = "Already default: $name"
+        state.notice_age = 0
+        return .None
+    }
+    state.flight = .Some(.Switch { name })
+    .Some(.Switch { uid: uid.clone() })
+}
+
+priv fn start_list(mut state: State) -> Option<Job> {
+    state.reload = false
+    state.flight = .Some(.List)
+    .Some(.List)
+}
+
+/// The next call to make, if nothing is in flight: a wanted read of the device
+/// list, then the oldest queued volume, then the waiting actions in the order
+/// they were pressed.
+pub fn next_job(mut state: State) -> Option<Job> {
+    if state.flight is .Some(_) { return .None }
+    if state.reload { return start_list(mut state) }
+    if state.queued.len() > 0 {
+        let uid = state.queued[0].uid.clone()
+        let percent = state.queued[0].percent
+        drop_request(mut state.queued, uid)
+        state.flight = .Some(.Volume { uid: uid.clone(), percent })
+        return .Some(.Volume { uid, percent })
+    }
+    loop {
+        let .Some(next) = state.actions.pop_front() else { break }
+        let Pending { kind, uid } = move next
+        let job = match kind {
+            .Refresh => start_list(mut state),
+            .Mute => start_mute(mut state, uid),
+            .Switch => start_switch(mut state, uid),
+        }
+        if job is .Some(_) { return job }
+    }
+    .None
+}
+
+/// Makes one backend call and says how it ended. It runs on the worker task.
+pub fn run_job(job: Job) -> Msg needs { macmix.audio.Backend } {
+    let devices: Vec<macmix.audio.Device> = []
+    let failure = try {
+        match job {
+            .List => { devices = macmix.audio.Backend.list()? },
+            .Volume { uid, percent } => macmix.audio.Backend.set_volume(uid, percent)?,
+            .Mute { uid, muted } => macmix.audio.Backend.set_mute(uid, muted)?,
+            .Switch { uid } => macmix.audio.Backend.set_default_output(uid)?,
+        }
+        ""
+    } catch { macmix.audio.Failed { message } => message }
+    .Finished { failure, devices }
+}
+
+/// Puts back what the screen showed before the failed write and the volume
+/// writes queued behind it.
+priv fn roll_back(mut state: State, flight: Flight) {
+    for i in 0..state.baselines.len() {
+        let previewed = state.baselines[i].uid.clone()
+        let before = state.baselines[i].percent
+        preview(mut state, previewed, before)
+    }
+    match flight {
+        .Volume { uid, .. } => {
+            if !has_request(state.queued, uid) { drop_request(mut state.baselines, uid) }
+        },
+        .Mute { uid, previous } => {
+            if index_of(state, uid) is .Some(i) { state.outputs[i].muted = .Some(previous) }
+        },
+        .List => {},
+        .Switch { .. } => {},
+    }
+}
+
+/// The call in flight ended. A failed write rolls the previews back, drops the
+/// waiting actions and stays on the status line until the next key.
+pub fn finish(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
+    let .Some(flight) = state.flight.take() else { return }
+    if flight is .List {
+        listed(mut state, failure, move devices)
+        return
+    }
+    if failure.len() > 0 {
+        clear_status(mut state)
+        state.error = failure.clone()
+        roll_back(mut state, flight)
+        // Running what was queued behind a failed write would clear the
+        // error before anyone has read it.
+        state.actions.clear()
+        request_load(mut state)
+        return
+    }
+    match flight {
+        .Volume { uid, percent } => {
+            // A later write to the same output rolls back to this level, not to
+            // the one before it.
+            if has_request(state.queued, uid) { put_request(mut state.baselines, uid, percent) } else { drop_request(mut state.baselines, uid) }
+        },
+        .Switch { name } => {
+            state.notice = "Default output: $name"
+            state.notice_age = 0
+        },
+        .List => {},
+        .Mute { .. } => {},
+    }
+    // More volume to send: read the result after the last write, not each one.
+    if state.queued.len() > 0 { return }
+    request_load(mut state)
+}

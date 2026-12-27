@@ -1,0 +1,113 @@
+/// Input: what each key, click, drag and wheel turn does.
+namespace macmix.screen
+
+priv const STEP: i64 = 5
+priv const FINE_STEP: i64 = 1
+priv const COARSE_STEP: i64 = 25
+
+/// The level a bar row stands for: the top row is 100, the bottom row 0.
+pub fn percent_for_row(row: u64, rows: u64) -> u64 {
+    if rows <= 1 { return 100 }
+    let from_top = std.num.min(row, rows - 1)
+    ((rows - 1 - from_top) * 100 + (rows - 1) / 2) / (rows - 1)
+}
+
+/// The output under a screen cell, and the bar row if the cell is on its bar.
+@derive(Copy)
+pub struct Hit { priv index: u64, priv on_bar: bool, priv bar_row: u64, priv bar_rows: u64 }
+
+pub fn hit_test(state: State, col: u64, row: u64) -> Option<Hit> {
+    let .Some(lay) = layout(state, state.width, state.height) else { return .None }
+    if row < lay.top || row >= lay.top + COLUMN_LABEL_ROWS + lay.bar_rows { return .None }
+    if col < lay.left || col >= lay.left + lay.visible * lay.cells { return .None }
+    let bar_top = lay.top + 2
+    let on_bar = row >= bar_top && row < bar_top + lay.bar_rows
+    .Some(Hit {
+        index: lay.start + (col - lay.left) / lay.cells,
+        on_bar,
+        bar_row: if on_bar { row - bar_top } else { 0 },
+        bar_rows: lay.bar_rows,
+    })
+}
+
+/// The wheel changes the focused output. A click focuses the output under
+/// it; on the focused output's bar it sets the level, and a drag follows.
+/// A drag ends when focus leaves its output, so it never writes to another.
+pub fn mouse(mut state: State, kind: u8, button: u8, col: u64, row: u64) -> tui.Action {
+    // A release ends the drag whatever is on screen, or it would never end.
+    if kind == terminal.MOUSE_RELEASE {
+        state.drag = .None
+        return .None
+    }
+    if state.help { return .None }
+    if kind == terminal.MOUSE_SCROLL_UP { return act(mut state, .VolumeBy { delta: STEP }) }
+    if kind == terminal.MOUSE_SCROLL_DOWN { return act(mut state, .VolumeBy { delta: 0 - STEP }) }
+    if button != 0 { return .None }
+    if kind == terminal.MOUSE_PRESS {
+        state.drag = .None
+        let .Some(hit) = hit_test(state, col, row) else { return .None }
+        clear_status(mut state)
+        if state.outputs[hit.index].uid != state.focus {
+            state.focus = state.outputs[hit.index].uid.clone()
+            return .Redraw
+        }
+        if !hit.on_bar { return .None }
+        state.drag = .Some(state.focus.clone())
+        return act(mut state, .VolumeTo { level: percent_for_row(hit.bar_row, hit.bar_rows).to_i64() })
+    }
+    if kind == terminal.MOUSE_DRAG && state.drag is .Some(uid) {
+        if state.focus != uid {
+            state.drag = .None
+            return .None
+        }
+        let .Some(lay) = layout(state, state.width, state.height) else { return .None }
+        let bar_top = lay.top + 2
+        let bar_row = if row < bar_top { 0 } else { row - bar_top }
+        return act(mut state, .VolumeTo { level: percent_for_row(bar_row, lay.bar_rows).to_i64() })
+    }
+    .None
+}
+
+priv fn pressed(ev: terminal.Event, code: u32, mods: u8) -> bool {
+    tui.matches_chord(tui.chord(code, mods), ev)
+}
+
+/// The key bindings. The README lists them.
+pub fn key_for(ev: terminal.Event) -> Option<Key> {
+    let shift = terminal.MOD_SHIFT
+    if pressed(ev, terminal.KEY_UP, shift) || pressed(ev, 'K', 0) || pressed(ev, 'K', shift) || pressed(ev, 'k', shift) { return .Some(.VolumeBy { delta: FINE_STEP }) }
+    if pressed(ev, terminal.KEY_DOWN, shift) || pressed(ev, 'J', 0) || pressed(ev, 'J', shift) || pressed(ev, 'j', shift) { return .Some(.VolumeBy { delta: 0 - FINE_STEP }) }
+    if pressed(ev, terminal.KEY_UP, 0) || pressed(ev, 'k', 0) || pressed(ev, '+', 0) || pressed(ev, '+', shift) || pressed(ev, '=', 0) { return .Some(.VolumeBy { delta: STEP }) }
+    if pressed(ev, terminal.KEY_DOWN, 0) || pressed(ev, 'j', 0) || pressed(ev, '-', 0) || pressed(ev, '_', 0) || pressed(ev, '_', shift) { return .Some(.VolumeBy { delta: 0 - STEP }) }
+    if pressed(ev, terminal.KEY_PAGE_UP, 0) { return .Some(.VolumeBy { delta: COARSE_STEP }) }
+    if pressed(ev, terminal.KEY_PAGE_DOWN, 0) { return .Some(.VolumeBy { delta: 0 - COARSE_STEP }) }
+    if pressed(ev, terminal.KEY_HOME, 0) { return .Some(.VolumeTo { level: 100 }) }
+    if pressed(ev, terminal.KEY_END, 0) { return .Some(.VolumeTo { level: 0 }) }
+    for digit in 0..10 {
+        let n = digit.to_u32()
+        if pressed(ev, 0x30 + n, 0) { return .Some(.VolumeTo { level: n.to_i64() * 10 }) }
+    }
+    if pressed(ev, terminal.KEY_LEFT, 0) || pressed(ev, 'h', 0) || pressed(ev, terminal.KEY_TAB, shift) { return .Some(.FocusPrevious) }
+    if pressed(ev, terminal.KEY_RIGHT, 0) || pressed(ev, 'l', 0) || pressed(ev, terminal.KEY_TAB, 0) { return .Some(.FocusNext) }
+    if pressed(ev, 'd', 0) { return .Some(.FocusDefault) }
+    if pressed(ev, terminal.KEY_ENTER, 0) { return .Some(.Switch) }
+    if pressed(ev, 'm', 0) || pressed(ev, ' ', 0) { return .Some(.Mute) }
+    if pressed(ev, 'r', 0) { return .Some(.Refresh) }
+    if pressed(ev, '?', 0) || pressed(ev, '?', shift) { return .Some(.Help) }
+    if pressed(ev, terminal.KEY_ESCAPE, 0) { return .Some(.Escape) }
+    if pressed(ev, 'q', 0) || pressed(ev, 'c', terminal.MOD_CTRL) { return .Some(.Quit) }
+    .None
+}
+
+priv fn on_event(mut state: State, ev: terminal.Event) -> tui.Action {
+    match ev {
+        .Mouse { kind, button, col, row, .. } => mouse(mut state, kind, button, col.to_u64(), row.to_u64()),
+        // The terminal answered the background query, or its scheme changed.
+        .Background { light, .. } => {
+            if state.light == light { return .None }
+            state.light = light
+            .Redraw
+        },
+        _ => if key_for(ev) is .Some(key) { act(mut state, key) } else { .None },
+    }
+}

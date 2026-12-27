@@ -45,9 +45,12 @@ Everything is in `src/`:
 - `cli.blood`: the one-shot commands, such as `macmix up` and `macmix use`,
   and the help text.
 - `completion.blood`: the fish, zsh, and bash completion scripts.
-- `tui.blood`: the mixer: state, input handling, and rendering.
+- `tui/`: the mixer, split into `state.blood` (what it knows and the calls it
+  queues), `draw.blood` (layout, lines, and colours), `input.blood` (keys and
+  mouse), and `run.blood` (the running program and its tasks).
 - `version.blood`: the version that `macmix version` prints.
-- `*_tests.blood`: the tests for the file of the same name.
+- `*_tests.blood`: the tests for the file of the same name. `tui_tests.blood`
+  tests everything in `tui/`.
 
 When you change a command, flag, or alias, update `cli_tests.blood`, the help
 text, the three completion scripts, and the README. When you change how the
