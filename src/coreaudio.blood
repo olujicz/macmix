@@ -398,8 +398,11 @@ pub fn watch_open() -> Watch needs { WatchSys, std.os.Libc } fails { macmix.audi
     let fds: Vec<i32> = [-1, -1]
     check("opening the wake pipe", WatchSys.pipe(mut fds))?
     let watch = Watch { read: fds[0], write: fds[1] }
-    // A full pipe is a wake-up nobody has taken yet, so the write may be dropped.
-    let _ = try { std.os.Libc.fcntl(watch.write, std.os.F_SETFL, std.os.O_NONBLOCK)? } catch { std.os.Errno { .. } => 0i32 }
+    // A full pipe is a wake-up nobody has taken yet, so the write may be
+    // dropped. A pipe that could block would stall Core Audio's own thread.
+    let _ = try { std.os.Libc.fcntl(watch.write, std.os.F_SETFL, std.os.O_NONBLOCK)? } catch {
+        std.os.Errno { .. } => fail macmix.audio.Failed { message: "making the wake pipe non-blocking failed" }
+    }
     listen(SYSTEM, DEVICES, GLOBAL, MAIN, watch)?
     listen(SYSTEM, DEFAULT_OUTPUT, GLOBAL, MAIN, watch)?
     watch

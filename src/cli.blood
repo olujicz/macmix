@@ -4,12 +4,6 @@ namespace macmix.cli
 
 priv const BAR_WIDTH: u64 = 20
 
-priv fn repeat(piece: str, count: u64) -> str {
-    let out = ""
-    for _ in 0..count { out.push(piece) }
-    out
-}
-
 /// The terminal cells the text takes: a wide character such as 音 takes two.
 pub fn width(text: str) -> u64 {
     std.text.str_width(text)
@@ -17,7 +11,7 @@ pub fn width(text: str) -> u64 {
 
 priv fn pad_left(text: str, cells: u64) -> str {
     let have = width(text)
-    let out = if have < cells { repeat(" ", cells - have) } else { "" }
+    let out = if have < cells { std.text.repeat(" ", cells - have) } else { "" }
     out.push(text)
     out
 }
@@ -41,8 +35,8 @@ priv fn bar(percent: u64, muted: bool, colour: bool) -> str {
     let cells = (percent * BAR_WIDTH + 50) / 100
     // Any sound at all shows as sound.
     let filled = if percent > 0 && cells == 0 { 1 } else { cells }
-    let out = paint(colour, if muted { DIM } else { CYAN }, repeat("█", filled))
-    out.push(paint(colour, DIM, repeat("░", BAR_WIDTH - filled)))
+    let out = paint(colour, if muted { DIM } else { CYAN }, std.text.repeat("█", filled))
+    out.push(paint(colour, DIM, std.text.repeat("░", BAR_WIDTH - filled)))
     out
 }
 
@@ -50,7 +44,7 @@ priv fn bar(percent: u64, muted: bool, colour: bool) -> str {
 pub fn device_line(device: macmix.audio.Device, name_width: u64, colour: bool) -> str {
     let name = device.name.clone()
     let have = width(device.name)
-    if have < name_width { name.push(repeat(" ", name_width - have)) }
+    if have < name_width { name.push(std.text.repeat(" ", name_width - have)) }
     let line = if device.is_default { paint(colour, BOLD, name) } else { name }
     let .Some(percent) = device.volume else {
         line.push("  ")
@@ -150,9 +144,7 @@ priv fn problem(message: str) fails { Problem } {
 }
 
 priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    for i in from..args.len() { out.push(args[i].clone()) }
-    out
+    args.slice(from, args.len())
 }
 
 /// The whole number the text spells, with at most one % after it.
@@ -258,8 +250,7 @@ pub fn find_output(found: Vec<macmix.audio.Device>, typed: str) -> u64 fails { U
     if named.len() == 1 { return first_named }
     if named.len() > 1 {
         let last = named.len() - 1
-        let before: Vec<str> = []
-        for i in 0..last { before.push(named[i].clone()) }
+        let before = named.slice(0, last)
         let quantifier = if named.len() > 2 { "all" } else { "both" }
         usage("outputs ${std.text.join(before, ", ")} and ${named[last]} are $quantifier named \"$query\". Use the number from 'macmix list'")?
     }
@@ -332,7 +323,7 @@ priv fn change_volume(flags: Flags, change: Change) -> str needs { macmix.audio.
         .To { level } => level,
         .By { delta } => current + delta,
     }
-    let level: u64 = if wanted < 0 { 0 } else if wanted > 100 { 100 } else { wanted.to_u64() }
+    let level = std.num.clamp(wanted, 0, 100).to_u64()
     try { macmix.audio.Backend.set_volume(uid, level)? } catch {
         macmix.audio.Failed { message } => fail Problem { message: "could not set the volume of $name: $message" }
     }
@@ -497,9 +488,7 @@ priv fn completion(args: Vec<str>) -> str fails { Usage } {
 }
 
 priv fn chars(text: str) -> Vec<std.text.Char> {
-    let out: Vec<std.text.Char> = []
-    for c in text.chars() { out.push(c) }
-    out
+    [c for c in text.chars()]
 }
 
 priv fn edit_distance(from: str, to: str) -> u64 {
@@ -519,17 +508,21 @@ priv fn edit_distance(from: str, to: str) -> u64 {
 }
 
 /// Every name a command answers to, each followed by the name to suggest.
-priv const COMMANDS: str = "status=status st=status list=list ls=list outputs=list volume=volume vol=volume up=up louder=up down=down quieter=down mute=mute unmute=unmute toggle=toggle use=use switch=use completion=completion help=help version=version"
+priv const COMMANDS: [(str, str); 19] = [
+    ("status", "status"), ("st", "status"), ("list", "list"), ("ls", "list"), ("outputs", "list"),
+    ("volume", "volume"), ("vol", "volume"), ("up", "up"), ("louder", "up"), ("down", "down"),
+    ("quieter", "down"), ("mute", "mute"), ("unmute", "unmute"), ("toggle", "toggle"), ("use", "use"),
+    ("switch", "use"), ("completion", "completion"), ("help", "help"), ("version", "version"),
+]
 
 /// The command closest to a typo, or "".
 priv fn suggest_command(name: str) -> str {
     let best = ""
     let best_distance: u64 = 3
-    for entry in std.text.split_whitespace(COMMANDS) {
-        let pair = std.text.split(entry, "=")
-        let distance = edit_distance(name, pair[0])
+    for entry in COMMANDS {
+        let distance = edit_distance(name, entry.0)
         if distance < best_distance {
-            best = pair[1].clone()
+            best = entry.1.clone()
             best_distance = distance
         }
     }
