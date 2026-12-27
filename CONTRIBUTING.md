@@ -47,8 +47,7 @@ Everything is in `src/`:
 - `completion.blood`: the fish, zsh, and bash completion scripts.
 - `tui.blood`: the mixer: state, input handling, and rendering.
 - `version.blood`: the version that `macmix version` prints.
-- `*_tests.blood`: the tests for the file of the same name. `watch_tests.blood`
-  tests the change notifications in `coreaudio.blood`.
+- `*_tests.blood`: the tests for the file of the same name.
 
 When you change a command, flag, or alias, update `cli_tests.blood`, the help
 text, the three completion scripts, and the README. When you change how the
