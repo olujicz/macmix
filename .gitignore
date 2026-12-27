@@ -13,6 +13,7 @@
 .envrc
 *.pem
 *.p12
+*.p8
 
 # macOS
 .DS_Store
