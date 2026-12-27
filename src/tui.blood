@@ -509,7 +509,7 @@ pub fn finish(mut state: State, failure: str, move devices: Vec<macmix.audio.Dev
 
 /// What a piece of text is, so colour is chosen in one place.
 @derive(std.Eq, Copy)
-pub enum Ink { Plain, Title, Quiet, Default, Focus, Frame, Busy, Green, Amber, Red, Muted, MutedPartial, Track, Fixed, Error, Notice, Key }
+pub enum Ink { Plain, Title, Quiet, Default, Focus, Frame, Green, Amber, Red, Muted, MutedPartial, Track, Fixed, Error, Notice, Key }
 
 /// What is behind a bar cell. A partial block covers only part of its cell,
 /// so the rest must show the same track as the empty rows above it.
@@ -671,9 +671,9 @@ priv fn bar_cell(device: macmix.audio.Device, row: u64, rows: u64, plain: bool) 
 /// One output as a column of lines, top to bottom. Colour is never the only
 /// cue: a muted bar is drawn with ▒, a fixed-level output with a ╱ hatch, and the
 /// focused column has a heavy frame.
-priv fn column(device: macmix.audio.Device, focused: bool, busy: bool, cells: u64, bar_rows: u64, plain: bool) -> Vec<Vec<Span>> {
+priv fn column(device: macmix.audio.Device, focused: bool, cells: u64, bar_rows: u64, plain: bool) -> Vec<Vec<Span>> {
     let lines: Vec<Vec<Span>> = []
-    let frame: Ink = if busy { .Busy } else if focused { .Focus } else { .Frame }
+    let frame: Ink = if focused { .Focus } else { .Frame }
     let side = if focused { "┃" } else { "│" }
     let muted = device.muted is .Some(on) && on
     let label: Ink = if focused { .Focus } else { .Plain }
@@ -711,10 +711,6 @@ priv fn summary(state: State, at: u64, width: u64) -> Vec<Span> {
         } else {
             word = "MUTE N/A"
         }
-    }
-    if (state.busy && state.flying_uid == device.uid) || has_request(state.queued, device.uid) {
-        word = "SAVING…"
-        ink = .Busy
     }
     let gap = "  ·  "
     let tail = macmix.cli.width(level) + 5 + macmix.cli.width(word)
@@ -1011,9 +1007,7 @@ pub fn render_lines(state: State, width: u64, height: u64, plain: bool) -> Vec<V
     }
     let columns: Vec<Vec<Span>> = []
     for i in start..(start + visible) {
-        let uid = state.outputs[i].uid.clone()
-        let busy = (state.busy && state.flying_uid == uid) || has_request(state.queued, uid)
-        let part = column(state.outputs[i], i == at, busy, lay.cells, lay.bar_rows, plain)
+        let part = column(state.outputs[i], i == at, lay.cells, lay.bar_rows, plain)
         if columns.len() == 0 {
             columns = part
         } else {
@@ -1038,7 +1032,6 @@ pub fn ink_colour(ink: Ink, light: bool) -> u32 {
         .Focus => if light { 0x0369A1 } else { 0x67E8F9 },
         .Key => if light { 0x0369A1 } else { 0x67E8F9 },
         .Frame => 0x64748B,
-        .Busy => if light { 0xB45309 } else { 0xFBBF24 },
         .Green => if light { 0x15803D } else { 0x4ADE80 },
         .Amber => if light { 0xB45309 } else { 0xFBBF24 },
         .Red => if light { 0xB91C1C } else { 0xF87171 },

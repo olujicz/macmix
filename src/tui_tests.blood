@@ -523,7 +523,8 @@ test "the line under the title spells out the focused output" {
     assert !std.text.contains(render_screen(state, 60, 24)[1], "ch")
     provide { macmix.audio.Backend.Fake } {
         let _ = act(mut state, .VolumeBy { delta: 5 })
-        assert std.text.contains(render_screen(state, 80, 24)[1], "55%  ·  SAVING…")
+        // The new level is the feedback; a write on its way is not announced.
+        assert std.text.contains(render_screen(state, 80, 24)[1], "55%  ·  READY")
         let _ = act(mut state, .FocusNext)
         assert std.text.contains(render_screen(state, 80, 24)[1], "AirPods Pro  ·  20%  ·  MUTED")
         let _ = act(mut state, .FocusNext)
@@ -534,16 +535,16 @@ test "the line under the title spells out the focused output" {
     // Narrower still, words go before anything is cut: the channel count,
     // DEFAULT, the FOCUSED label, and last the name.
     let _ = provide { macmix.audio.Backend.Fake } { act(mut state, .FocusDefault) }
-    assert std.text.contains(render_screen(state, 52, 24)[1], "FOCUSED  ·  Speakers  ·  55%  ·  SAVING…  ·  DEFAULT")
-    assert std.text.trim(render_screen(state, 40, 24)[1]) == "FOCUSED  ·  Speakers  ·  55%  ·  SAVING…"
-    assert std.text.trim(render_screen(state, 34, 24)[1]) == "Speakers  ·  55%  ·  SAVING…"
-    assert std.text.trim(render_screen(state, 20, 24)[1]) == "55%  ·  SAVING…"
+    assert std.text.contains(render_screen(state, 52, 24)[1], "FOCUSED  ·  Speakers  ·  55%  ·  READY  ·  DEFAULT")
+    assert std.text.trim(render_screen(state, 40, 24)[1]) == "FOCUSED  ·  Speakers  ·  55%  ·  READY"
+    assert std.text.trim(render_screen(state, 34, 24)[1]) == "Speakers  ·  55%  ·  READY"
+    assert std.text.trim(render_screen(state, 20, 24)[1]) == "55%  ·  READY"
     for width in 20u64..80 {
         let line = render_screen(state, width, 24)[1]
         assert macmix.cli.width(line) <= width
         // The name is whole or absent, and the state is never cut.
         assert std.text.contains(line, "Speakers") || !std.text.contains(line, "Sp")
-        assert std.text.contains(line, "SAVING…")
+        assert std.text.contains(line, "READY")
     }
 }
 
