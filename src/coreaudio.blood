@@ -61,6 +61,18 @@ priv fn writable(object: u32, address: Address) -> bool needs { Sys } {
     Sys.settable(object, address, mut settable) == 0 && settable != 0
 }
 
+/// The elements that carry an output's volume or mute: the main control when it
+/// can be changed, and otherwise every channel that can. Empty when none can.
+priv fn control_elements(device: u32, selector: u32, channels: u64) -> Vec<u32> needs { Sys } {
+    if writable(device, Address { selector, scope: OUTPUT, element: MAIN }) { return [MAIN] }
+    let elements: Vec<u32> = []
+    for channel in 1..(channels + 1) {
+        let element = channel.to_u32()
+        if writable(device, Address { selector, scope: OUTPUT, element }) { elements.push(element) }
+    }
+    elements
+}
+
 priv fn device_ids() -> Vec<u32> needs { Sys } fails { macmix.audio.Failed } {
     let address = Address { selector: DEVICES, scope: GLOBAL, element: MAIN }
     let capacity: u32 = 0
@@ -138,21 +150,13 @@ pub fn percent_of(scalar: f32) -> u64 {
 
 /// The main volume or, when only the channels can be changed, the loudest channel.
 priv fn volume(device: u32, channels: u64) -> Option<u64> needs { Sys } fails { macmix.audio.Failed } {
-    let main = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: MAIN }
-    let main_writable = writable(device, main)
-    let first: u32 = if main_writable { MAIN } else { 1 }
-    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
     let loudest: Option<f32> = .None
-    let element = first
-    while element <= last {
+    for element in control_elements(device, VOLUME_SCALAR, channels) {
         let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element }
-        if writable(device, address) {
-            let scalar: f32 = 0.0
-            let size: u32 = 4
-            check("reading the volume", Sys.data_f32(device, address, 0, .None, mut size, mut scalar))?
-            if loudest is .Some(seen) { if scalar > seen { loudest = .Some(scalar) } } else { loudest = .Some(scalar) }
-        }
-        element += 1
+        let scalar: f32 = 0.0
+        let size: u32 = 4
+        check("reading the volume", Sys.data_f32(device, address, 0, .None, mut size, mut scalar))?
+        if loudest is .Some(seen) { if scalar > seen { loudest = .Some(scalar) } } else { loudest = .Some(scalar) }
     }
     if loudest is .Some(scalar) {
         .Some(percent_of(scalar))
@@ -163,25 +167,17 @@ priv fn volume(device: u32, channels: u64) -> Option<u64> needs { Sys } fails { 
 
 /// Muted only when every writable mute control is on.
 priv fn muted(device: u32, channels: u64) -> Option<bool> needs { Sys } fails { macmix.audio.Failed } {
-    let main = Address { selector: MUTE, scope: OUTPUT, element: MAIN }
-    let main_writable = writable(device, main)
-    let first: u32 = if main_writable { MAIN } else { 1 }
-    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
-    let controls: u64 = 0
+    let elements = control_elements(device, MUTE, channels)
+    if elements.len() == 0 { return .None }
     let on: u64 = 0
-    let element = first
-    while element <= last {
+    for element in elements {
         let address = Address { selector: MUTE, scope: OUTPUT, element }
-        if writable(device, address) {
-            let value: u32 = 0
-            let size: u32 = 4
-            check("reading the mute state", Sys.data_u32(device, address, 0, .None, mut size, mut value))?
-            controls += 1
-            if value != 0 { on += 1 }
-        }
-        element += 1
+        let value: u32 = 0
+        let size: u32 = 4
+        check("reading the mute state", Sys.data_u32(device, address, 0, .None, mut size, mut value))?
+        if value != 0 { on += 1 }
     }
-    if controls == 0 { .None } else { .Some(on == controls) }
+    .Some(on == elements.len())
 }
 
 /// Every live output. One device that stops answering, as it does while it is
@@ -244,33 +240,24 @@ pub fn balanced_level(current: f32, loudest: f32, target: f32) -> f32 {
 pub fn set_volume(uid: str, percent: u64) needs { Sys } fails { macmix.audio.Failed } {
     if percent > 100 { refuse("volume must be an integer from 0 to 100")? }
     let device = find_device(uid)?
-    let channels = output_channels(device)?
-    let main_writable = writable(device, Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: MAIN })
-    let first: u32 = if main_writable { MAIN } else { 1 }
-    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
+    let elements = control_elements(device, VOLUME_SCALAR, output_channels(device)?)
+    if elements.len() == 0 { refuse("device '$uid' does not expose writable software volume")? }
     let target: f32 = percent.to_f32() / 100.0
 
     // A main volume has no balance to keep, so it is not read first: its level
     // stays 0, which balanced_level turns into the target.
-    let elements: Vec<u32> = []
     let levels: Vec<f32> = []
     let loudest: f32 = 0.0
-    let element = first
-    while element <= last {
-        let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element }
-        if writable(device, address) {
-            let level: f32 = 0.0
-            if element != MAIN {
-                let size: u32 = 4
-                check("reading the volume", Sys.data_f32(device, address, 0, .None, mut size, mut level))?
-            }
-            elements.push(element)
-            levels.push(level)
-            if level > loudest { loudest = level }
+    for element in elements {
+        let level: f32 = 0.0
+        if element != MAIN {
+            let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element }
+            let size: u32 = 4
+            check("reading the volume", Sys.data_f32(device, address, 0, .None, mut size, mut level))?
         }
-        element += 1
+        levels.push(level)
+        if level > loudest { loudest = level }
     }
-    if elements.len() == 0 { refuse("device '$uid' does not expose writable software volume")? }
     for i in 0..elements.len() {
         let level = balanced_level(levels[i], loudest, target)
         let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: elements[i] }
@@ -281,22 +268,13 @@ pub fn set_volume(uid: str, percent: u64) needs { Sys } fails { macmix.audio.Fai
 /// Writes the main mute when it is settable, and otherwise every settable channel.
 pub fn set_mute(uid: str, muted: bool) needs { Sys } fails { macmix.audio.Failed } {
     let device = find_device(uid)?
-    let channels = output_channels(device)?
-    let main_writable = writable(device, Address { selector: MUTE, scope: OUTPUT, element: MAIN })
-    let first: u32 = if main_writable { MAIN } else { 1 }
-    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
-    let written: u64 = 0
-    let element = first
-    while element <= last {
+    let elements = control_elements(device, MUTE, output_channels(device)?)
+    if elements.len() == 0 { refuse("device '$uid' does not expose writable mute")? }
+    for element in elements {
         let address = Address { selector: MUTE, scope: OUTPUT, element }
-        if writable(device, address) {
-            let value: u32 = if muted { 1 } else { 0 }
-            check("setting mute", Sys.set_u32(device, address, 0, .None, 4, mut value))?
-            written += 1
-        }
-        element += 1
+        let value: u32 = if muted { 1 } else { 0 }
+        check("setting mute", Sys.set_u32(device, address, 0, .None, 4, mut value))?
     }
-    if written == 0 { refuse("device '$uid' does not expose writable mute")? }
 }
 
 /// Change notifications. Core Audio calls the listener on one of its own
