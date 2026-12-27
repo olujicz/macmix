@@ -124,15 +124,15 @@ pub struct Usage { pub message: str }
 pub struct Problem { pub message: str }
 
 priv struct Flags {
-    device: str
-    json: bool
+    priv device: str
+    priv json: bool
     /// Not typed: whether the output goes to a terminal that takes colour.
-    colour: bool
-    quiet: bool
-    names: bool
-    help: bool
-    version: bool
-    positional: Vec<str>
+    priv colour: bool
+    priv quiet: bool
+    priv names: bool
+    priv help: bool
+    priv version: bool
+    priv positional: Vec<str>
 }
 
 priv fn usage(message: str) fails { Usage } {

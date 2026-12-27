@@ -3,7 +3,7 @@ namespace macmix.hal
 
 @derive(Copy)
 @repr(C)
-pub struct Address { selector: u32, scope: u32, element: u32 }
+pub struct Address { priv selector: u32, priv scope: u32, priv element: u32 }
 
 @target(os: "macos")
 /// Shareable: the mixer writes from a worker task. The AudioObject property
@@ -326,7 +326,7 @@ priv fn signal(fd: i32) needs { std.os.Libc } {
 }
 
 @derive(Copy)
-pub struct Watch { read: i32, write: i32 }
+pub struct Watch { priv read: i32, priv write: i32 }
 
 priv fn listen(object: u32, selector: u32, scope: u32, element: u32, watch: Watch) needs { WatchSys } fails { macmix.audio.Failed } {
     let address = Address { selector, scope, element }
@@ -334,7 +334,7 @@ priv fn listen(object: u32, selector: u32, scope: u32, element: u32, watch: Watc
 }
 
 /// One output whose changes are reported, and the controls listened to.
-pub struct Listening { id: u32, addresses: Vec<Address> }
+pub struct Listening { priv id: u32, priv addresses: Vec<Address> }
 
 priv fn unlisten(output: Listening, watch: Watch) needs { WatchSys } {
     // An output that was unplugged took its listeners with it, so a failure means nothing.

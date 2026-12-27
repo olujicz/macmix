@@ -28,7 +28,7 @@ priv fn level(state: State, at: u64) -> u64 {
 /// and returns the focused UID, the status line and one line per write.
 priv fn played(keys: Vec<Key>) -> str {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
-    let state = new_state()
+    let state = State.new()
     provide { macmix.audio.Backend.Recording(log) } {
         load(mut state)
         for key in keys {
@@ -42,7 +42,7 @@ priv fn played(keys: Vec<Key>) -> str {
 }
 
 priv fn loaded() -> State {
-    let state = new_state()
+    let state = State.new()
     provide { macmix.audio.Backend.Fake } { load(mut state) }
     state
 }
@@ -213,7 +213,7 @@ test "a fixed-level output stays visible and says why a key did nothing" {
 
 test "a failed write stays on the status line and the preview rolls back" {
     provide { macmix.audio.Backend.Fake } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .Mute)
         let .Some(job) = next_job(mut state) else { assert false; return }
@@ -236,7 +236,7 @@ test "a failed write stays on the status line and the preview rolls back" {
 test "a key shows at once, and keys held during a write become one write" {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
     provide { macmix.audio.Backend.Recording(log) } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .VolumeBy { delta: 5 })
         assert level(state, 0) == 55
@@ -263,7 +263,7 @@ test "a key shows at once, and keys held during a write become one write" {
 test "moving focus during a write keeps every output's pending change" {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
     provide { macmix.audio.Backend.Recording(log) } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .VolumeBy { delta: 5 })
         let .Some(first) = next_job(mut state) else { assert false; return }
@@ -286,7 +286,7 @@ test "moving focus during a write keeps every output's pending change" {
 test "switching says what happened" {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
     provide { macmix.audio.Backend.Recording(log) } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .Switch)
         settle(mut state)
@@ -304,7 +304,7 @@ test "switching says what happened" {
 /// column 13, bars on rows 4 to 13.
 priv fn moused(events: Vec<(u8, u64, u64)>) -> str {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
-    let state = new_state()
+    let state = State.new()
     provide { macmix.audio.Backend.Recording(log) } {
         load(mut state)
         for event in events {
@@ -348,14 +348,14 @@ test "a drag follows the pointer and never writes to another output" {
 test "a drag ends when focus leaves its output" {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
     provide { macmix.audio.Backend.Recording(log) } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = mouse(mut state, terminal.MOUSE_PRESS, 0, 20, 8)
         settle(mut state)
         let _ = act(mut state, .FocusNext)
         let _ = mouse(mut state, terminal.MOUSE_DRAG, 0, 20, 4)
         settle(mut state)
-        assert !state.dragging
+        assert state.drag is .None
         // Help closes the mouse off as it does the keyboard.
         state.help = true
         let _ = mouse(mut state, terminal.MOUSE_SCROLL_UP, 0, 20, 4)
@@ -399,7 +399,7 @@ test "colour is added to the cues, and a terminal without colour loses none" {
 test "a notice clears itself, an error stays" {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
     provide { macmix.audio.Backend.Recording(log) } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .Switch)
         settle(mut state)
@@ -423,7 +423,7 @@ test "a notice clears itself, an error stays" {
 
 test "the clock reads the device list, sooner when nothing reports changes" {
     provide { macmix.audio.Backend.Fake } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         state.outputs[0].volume = .Some(7)
         for _ in 0..19 { let _ = tick(mut state) }
@@ -447,16 +447,16 @@ test "the clock reads the device list, sooner when nothing reports changes" {
 
 test "the clock never reads over a preview or a drag" {
     provide { macmix.audio.Backend.Fake } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .VolumeBy { delta: 5 })
         for _ in 0..50 { let _ = tick(mut state) }
         assert level(state, 0) == 55
         assert pending_work(state)
 
-        let idle = new_state()
+        let idle = State.new()
         load(mut idle)
-        idle.dragging = true
+        idle.drag = .Some("uid-Speakers")
         idle.outputs[0].volume = .Some(7)
         for _ in 0..50 { let _ = tick(mut idle) }
         settle(mut idle)
@@ -466,7 +466,7 @@ test "the clock never reads over a preview or a drag" {
 
 test "the palette follows the terminal's background" {
     provide { macmix.audio.Backend.Fake } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let app = tui.TestApp.new<Msg>(80, 24)
         app.draw { mut v => draw(mut state, mut v) }
@@ -566,7 +566,7 @@ test "page keys move by a quarter" {
 
 test "a failed write shows the old levels before the list is read again" {
     provide { macmix.audio.Backend.Fake } {
-        let state = new_state()
+        let state = State.new()
         load(mut state)
         let _ = act(mut state, .VolumeBy { delta: 5 })
         let .Some(job) = next_job(mut state) else { assert false; return }
@@ -599,7 +599,7 @@ test "a slow device list never overwrites a key pressed meanwhile" {
 }
 
 test "without a default output, focus stays where it is" {
-    let state = new_state()
+    let state = State.new()
     receive(mut state, [output("A", false, .Some(1), .None), output("B", false, .Some(2), .None), output("C", false, .Some(3), .None)])
     assert state.focus == "uid-A"
     let _ = act(mut state, .FocusNext)
@@ -618,7 +618,7 @@ test "without a default output, focus stays where it is" {
 }
 
 test "with no outputs every key says why it did nothing" {
-    let state = new_state()
+    let state = State.new()
     assert std.text.contains(screen(state, 80, 24), "Loading audio devices…")
     receive(mut state, [])
     assert std.text.contains(screen(state, 80, 24), "No audio outputs found")
@@ -635,7 +635,7 @@ test "with no outputs every key says why it did nothing" {
 }
 
 test "an output with a level but no mute control says so" {
-    let state = new_state()
+    let state = State.new()
     receive(mut state, [output("A", true, .Some(40), .None), output("B", false, .Some(40), .None), output("HDMI", false, .None, .None)])
     let lines = render_screen(state, 80, 24)
     assert std.text.split(std.text.join(lines, "\n"), "mute n/a").len() == 3
@@ -667,10 +667,10 @@ test "a device list error clears with the next good read, and never hides a writ
 test "a release always ends the drag, even behind help" {
     let state = loaded()
     let _ = mouse(mut state, terminal.MOUSE_PRESS, 0, 20, 8)
-    assert state.dragging
+    assert state.drag is .Some(_)
     let _ = act(mut state, .Help)
     let _ = mouse(mut state, terminal.MOUSE_RELEASE, 0, 20, 8)
-    assert !state.dragging
+    assert state.drag is .None
 }
 
 test "a long name keeps both ends, measured in cells" {
@@ -685,7 +685,7 @@ test "a long name keeps both ends, measured in cells" {
         }
     }
     // Wide names leave the columns in line.
-    let state = new_state()
+    let state = State.new()
     receive(mut state, [output("音楽室のスピーカー音楽室", true, .Some(40), .Some(false)), output("B", false, .Some(40), .Some(false))])
     let lines = render_screen(state, 40, 24)
     assert macmix.cli.width(lines[3]) == macmix.cli.width(lines[15])
