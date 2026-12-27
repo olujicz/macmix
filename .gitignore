@@ -1,0 +1,61 @@
+# Build output
+/bin/
+/dist/
+/macmix
+
+# Blood's local store
+.blood/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.p12
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+
+# Editors
+.idea/
+.vscode/
+.zed/
+*.swp
+*.swo
+*~
+
+# Logs and temporary files
+*.log
+*.tmp
+/tmp/
+
+# Local notes, design documents and worktrees
+/docs/
+/.worktrees/
+
+# AI agents: instructions, settings, skills and session data
+AGENTS.md
+AGENTS.*.md
+CLAUDE.md
+CLAUDE.*.md
+GEMINI.md
+.agents/
+.aider*
+.claude/
+.codex/
+.continue/
+.cursor/
+.cursorignore
+.cursorrules
+.gemini/
+.github/copilot-instructions.md
+.github/instructions/
+.mcp.json
+.opencode/
+.pi/
+.superpowers/
+.windsurf/
+.windsurfrules

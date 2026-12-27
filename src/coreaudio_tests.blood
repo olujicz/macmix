@@ -1,0 +1,67 @@
+namespace macmix.hal
+
+test "a level becomes a whole percentage from 0 to 100" {
+    assert percent_of(0.0) == 0
+    assert percent_of(0.004) == 0
+    assert percent_of(0.005) == 1
+    assert percent_of(0.5) == 50
+    assert percent_of(1.0) == 100
+    assert percent_of(1.7) == 100
+    assert percent_of(-0.3) == 0
+}
+
+test "channels keep their balance when the volume changes" {
+    assert balanced_level(0.5, 0.5, 0.8) == 0.8
+    assert percent_of(balanced_level(0.25, 0.5, 0.8)) == 40
+    assert balanced_level(0.0, 0.5, 0.8) == 0.0
+    // Every channel is silent, so there is no balance to keep.
+    assert balanced_level(0.0, 0.0, 0.8) == 0.8
+}
+
+test "an error never carries control characters from a UID" {
+    let message = try { refuse("output device 'a\u{1B}[2Jb' was not found")?; "" } catch { macmix.audio.Failed { message } => message }
+    assert message == "output device 'a[2Jb' was not found"
+}
+
+/// These two read the machine's real devices, and change nothing.
+test "the device list holds usable outputs" {
+    provide { Sys } {
+        let devices = list() ?? []
+        let defaults: u64 = 0
+        for device in devices {
+            assert device.uid.len() > 0
+            assert device.name.len() > 0
+            assert device.alive && device.channels > 0
+            if device.volume is .Some(percent) { assert percent <= 100 }
+            if device.is_default { defaults += 1 }
+        }
+        assert defaults <= 1
+    }
+}
+
+test "a write to an unknown output is refused" {
+    provide { Sys } {
+        let failed: u64 = 0
+        try { set_volume("no-such-output", 10)? } catch { macmix.audio.Failed { .. } => { failed += 1 } }
+        try { set_mute("no-such-output", true)? } catch { macmix.audio.Failed { .. } => { failed += 1 } }
+        try { set_default_output("no-such-output")? } catch { macmix.audio.Failed { .. } => { failed += 1 } }
+        assert failed == 3
+    }
+}
+
+test "following outputs twice listens to each control once, and lets go again" {
+    provide { Sys, WatchSys, std.os.Libc } {
+        let watch = try { watch_open()? } catch { macmix.audio.Failed { .. } => return }
+        // An output that does not exist has no controls to listen to.
+        let listening: Vec<Listening> = [Listening { id: 0xFFFFFFF0, addresses: [] }]
+        watch_sync(mut listening, watch)
+        let count = listening.len()
+        for output in listening {
+            assert output.id != 0xFFFFFFF0
+            assert output.addresses.len() > 0
+        }
+        watch_sync(mut listening, watch)
+        assert listening.len() == count
+        for output in listening { unlisten(output, watch) }
+    }
+}

@@ -1,0 +1,258 @@
+namespace macmix.cli
+
+priv fn device(name: str, is_default: bool, volume: Option<u64>, muted: Option<bool>) -> macmix.audio.Device {
+    macmix.audio.Device { uid: "uid-$name", name: name.clone(), is_default, alive: true, channels: 2, volume, muted }
+}
+
+priv fn fixture() -> Vec<macmix.audio.Device> {
+    [
+        device("Speakers", true, .Some(50), .Some(false)),
+        device("AirPods\u{202E} Pro", false, .Some(20), .Some(true)),
+        device("HDMI", false, .None, .None),
+        macmix.audio.Device { uid: "mic", name: "Microphone", is_default: false, alive: true, channels: 0, volume: .None, muted: .None },
+    ]
+}
+
+/// A backend with no hardware behind it. It refuses every write, so a test
+/// that expects none fails loudly if one happens.
+layer macmix.audio.Backend.Fake: macmix.audio.Backend {
+    fn list() -> Vec<macmix.audio.Device> fails { macmix.audio.Failed } { fixture() }
+    fn set_default_output(uid: str) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "unexpected switch to $uid" } }
+    fn set_volume(uid: str, percent: u64) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "unexpected volume $percent on $uid" } }
+    fn set_mute(uid: str, muted: bool) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "unexpected mute $muted on $uid" } }
+}
+
+/// The same outputs, with every write recorded as one line.
+layer macmix.audio.Backend.Recording(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): macmix.audio.Backend {
+    fn list() -> Vec<macmix.audio.Device> fails { macmix.audio.Failed } { fixture() }
+    fn set_default_output(uid: str) fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(log) { mut lines => lines.push("use $uid") }
+    }
+    fn set_volume(uid: str, percent: u64) fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(log) { mut lines => lines.push("volume $uid $percent") }
+    }
+    fn set_mute(uid: str, muted: bool) fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(log) { mut lines => lines.push("mute $uid $muted") }
+    }
+}
+
+layer macmix.audio.Backend.Broken: macmix.audio.Backend {
+    fn list() -> Vec<macmix.audio.Device> fails { macmix.audio.Failed } {
+        fail macmix.audio.Failed { message: "reading the device list failed with OSStatus -1" }
+    }
+    fn set_default_output(uid: str) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "broken $uid" } }
+    fn set_volume(uid: str, percent: u64) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "broken $uid $percent" } }
+    fn set_mute(uid: str, muted: bool) fails { macmix.audio.Failed } { fail macmix.audio.Failed { message: "broken $uid $muted" } }
+}
+
+/// Runs one command and returns what it prints, without colour.
+priv fn execute(args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    execute_for(args, false)?
+}
+
+/// Runs one command against the recording backend and returns what it
+/// printed, then one line per write.
+priv fn recorded(args: Vec<str>) -> str {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    let printed = provide { macmix.audio.Backend.Recording(log) } {
+        try { execute(args)? } catch {
+            Usage { message } => "usage: $message\n",
+            Problem { message } => "problem: $message\n",
+        }
+    }
+    let writes = std.sync.Shared.with_mutex(log) { mut lines => std.text.join(lines, "; ") }
+    std.sync.Shared.release_mutex(move log)
+    "$printed[$writes]"
+}
+
+test "the bar shows any sound as sound" {
+    assert bar(0, false, false) == "░░░░░░░░░░░░░░░░░░░░"
+    assert bar(1, false, false) == "█░░░░░░░░░░░░░░░░░░░"
+    assert bar(50, false, false) == "██████████░░░░░░░░░░"
+    assert bar(100, false, false) == "████████████████████"
+}
+
+test "list numbers the outputs, marks the default and hides inputs" {
+    provide { macmix.audio.Backend.Fake } {
+        let want = "1 ● Speakers     ██████████░░░░░░░░░░  50%\n2   AirPods Pro  ████░░░░░░░░░░░░░░░░  20%  muted\n3   HDMI         fixed volume\n"
+        assert execute(["list"])? == want
+        assert execute(["ls", "--names"])? == "Speakers\nAirPods Pro\nHDMI\n"
+    }
+}
+
+test "status reports the default output, or the one --device names" {
+    provide { macmix.audio.Backend.Fake } {
+        assert execute(["status"])? == "Speakers  ██████████░░░░░░░░░░  50%\n"
+        assert execute(["-d", "airpods"])? == "AirPods Pro  ████░░░░░░░░░░░░░░░░  20%  muted\n"
+        assert execute(["volume"])? == "50\n"
+        assert execute(["status", "-q"])? == ""
+    }
+}
+
+test "a usage mistake exits 2 and a backend failure exits 1" {
+    provide { macmix.audio.Backend.Fake, std.sys.Stdio.Null, std.sys.Env.Empty, std.os.Libc } {
+        assert run(["bogus"]) == 2
+        assert run(["--bogus"]) == 2
+        assert run(["volume", "101"]) == 2
+        assert run(["mute", "now"]) == 2
+        assert run(["list"]) == 0
+        // A write the fake refuses is a failure, not a usage mistake.
+        assert run(["up"]) == 1
+    }
+    provide { macmix.audio.Backend.Broken, std.sys.Stdio.Null, std.sys.Env.Empty, std.os.Libc } {
+        assert run(["status"]) == 1
+    }
+}
+
+test "untrusted names lose their control and format characters" {
+    assert macmix.audio.printable_name("a\u{1B}[31mb\u{200B}c") == "a[31mbc"
+    assert macmix.audio.printable_name("a\u{85}b\u{61C}c\u{2028}d\u{2067}e\u{FFF9}f\u{E0041}g\u{180E}h") == "abcdefgh"
+    // Ordinary text in any script stays, accents and emoji included.
+    assert macmix.audio.printable_name("Zoran’s 音 🎧 Café") == "Zoran’s 音 🎧 Café"
+}
+
+test "a wide name keeps the list columns aligned" {
+    assert width("音楽") == 4
+    let rows = std.text.split(render_list([device("音楽", true, .Some(50), .Some(false)), device("Mini", false, .Some(50), .Some(false))], false), "\n")
+    assert width(rows[0]) == width(rows[1])
+    assert std.text.contains(rows[0], "音楽  █")
+    assert std.text.contains(rows[1], "Mini  █")
+}
+
+test "a level takes one % and no stray signs" {
+    let not_a_volume = " is not a volume. Use a number from 0 to 100\n[]"
+    assert recorded(["volume", "40%%"]) == "usage: \"40%%\"$not_a_volume"
+    assert recorded(["volume", "%40"]) == "usage: \"%40\"$not_a_volume"
+    assert recorded(["volume", "--5"]) == "usage: \"-5\"$not_a_volume"
+    assert recorded(["volume", "-5%%"]) == "usage: unknown flag \"-5%%\"\n[]"
+    assert recorded(["volume", "-5%"]) == "Speakers  █████████░░░░░░░░░░░  45%\n[volume uid-Speakers 45]"
+    assert recorded(["status", "-d", "-1"]) == "usage: there is no output -1. Pick 1 to 3 from 'macmix list'\n[]"
+}
+
+test "quiet silences the version too" {
+    assert recorded(["-q", "--version"]) == "[]"
+    assert std.text.starts_with(recorded(["--version"]), "macmix ")
+}
+
+test "volume changes write to the default output and clamp" {
+    assert recorded(["up"]) == "Speakers  ███████████░░░░░░░░░  55%\n[volume uid-Speakers 55]"
+    assert recorded(["down", "10"]) == "Speakers  ████████░░░░░░░░░░░░  40%\n[volume uid-Speakers 40]"
+    assert recorded(["volume", "+70"]) == "Speakers  ████████████████████ 100%\n[volume uid-Speakers 100]"
+    assert recorded(["volume", "-70"]) == "Speakers  ░░░░░░░░░░░░░░░░░░░░   0%\n[volume uid-Speakers 0]"
+    assert recorded(["vol", "30%"]) == "Speakers  ██████░░░░░░░░░░░░░░  30%\n[volume uid-Speakers 30]"
+    assert recorded(["volume", "max"]) == "Speakers  ████████████████████ 100%\n[volume uid-Speakers 100]"
+}
+
+test "writes target the named output, not the default" {
+    assert recorded(["volume", "10", "-d", "2"]) == "AirPods Pro  ██░░░░░░░░░░░░░░░░░░  10%  muted\n[volume uid-AirPods\u{202E} Pro 10]"
+    assert recorded(["-d", "pro air", "mute"]) == "AirPods Pro  ████░░░░░░░░░░░░░░░░  20%  muted\n[mute uid-AirPods\u{202E} Pro true]"
+}
+
+test "turning a muted output up unmutes it; turning it down does not" {
+    assert recorded(["up", "-d", "airpods"]) == "AirPods Pro  █████░░░░░░░░░░░░░░░  25%\n[volume uid-AirPods\u{202E} Pro 25; mute uid-AirPods\u{202E} Pro false]"
+    assert recorded(["down", "-d", "airpods"]) == "AirPods Pro  ███░░░░░░░░░░░░░░░░░  15%  muted\n[volume uid-AirPods\u{202E} Pro 15]"
+}
+
+test "mute writes the wanted state, never a toggle" {
+    assert recorded(["mute"]) == "Speakers  ██████████░░░░░░░░░░  50%  muted\n[mute uid-Speakers true]"
+    // Already unmuted: it still writes, because some channels may be muted.
+    assert recorded(["unmute"]) == "Speakers  ██████████░░░░░░░░░░  50%\n[mute uid-Speakers false]"
+    assert recorded(["toggle"]) == "Speakers  ██████████░░░░░░░░░░  50%  muted\n[mute uid-Speakers true]"
+    assert recorded(["toggle", "-d", "airpods"]) == "AirPods Pro  ████░░░░░░░░░░░░░░░░  20%\n[mute uid-AirPods\u{202E} Pro false]"
+}
+
+test "a fixed-level output refuses volume and mute without writing" {
+    assert recorded(["up", "-d", "hdmi"]) == "problem: HDMI has a fixed volume. Change it on the device itself\n[]"
+    assert recorded(["mute", "-d", "hdmi"]) == "problem: HDMI cannot be muted from software\n[]"
+}
+
+test "use switches the default, and does nothing when it already is" {
+    assert recorded(["use", "hdmi"]) == "HDMI  fixed volume\n[use uid-HDMI]"
+    assert recorded(["use", "1"]) == "Speakers  ██████████░░░░░░░░░░  50%\n[]"
+    assert recorded(["use"]) == "usage: which output? For example: macmix use airpods. Run 'macmix list' to see them\n[]"
+}
+
+test "an output is found by number, UID, name or words, and never guessed" {
+    let found = macmix.audio.outputs(fixture())
+    assert find_output(found, "3")? == 2
+    assert find_output(found, "uid-HDMI")? == 2
+    assert find_output(found, "speakers")? == 0
+    assert find_output(found, " pro ")? == 1
+    assert recorded(["use", "9"]) == "usage: there is no output 9. Pick 1 to 3 from 'macmix list'\n[]"
+    assert recorded(["mutr"]) == "usage: unknown command \"mutr\". Did you mean \"mute\"?\n[]"
+    assert recorded(["frobnicate"]) == "usage: unknown command \"frobnicate\"\n[]"
+    assert recorded(["use", "tv"]) == "usage: no output matches \"tv\". Run 'macmix list' to see them\n[]"
+    assert recorded(["use", "s"]) == "usage: \"s\" matches Speakers, AirPods Pro. Be more specific, or use the number from 'macmix list'\n[]"
+}
+
+test "--json prints one output, or every output with its number" {
+    provide { macmix.audio.Backend.Fake } {
+        assert execute(["--json"])? == "{\n  \"name\": \"Speakers\",\n  \"uid\": \"uid-Speakers\",\n  \"default\": true,\n  \"volume\": 50,\n  \"muted\": false,\n  \"channels\": 2\n}\n"
+        let all = execute(["list", "-j"])?
+        assert std.text.starts_with(all, "[\n  {\n    \"index\": 1,\n    \"name\": \"Speakers\",\n")
+        assert std.text.contains(all, "    \"channels\": 2\n  },\n  {\n    \"index\": 2,\n    \"name\": \"AirPods Pro\",")
+        assert std.text.ends_with(all, "  }\n]\n")
+        // A control the output does not have is null, and asking for the
+        // level of a fixed output is not an error when the answer is JSON.
+        let fixed = execute(["volume", "--json", "-d", "hdmi"])?
+        assert std.text.contains(fixed, "\"volume\": null,\n  \"muted\": null,")
+        assert execute(["list", "-q", "--json"])? == ""
+        assert execute(["volume", "-q", "--json"])? == ""
+        // Names win over JSON.
+        assert execute(["list", "--names", "--json"])? == "Speakers\nAirPods Pro\nHDMI\n"
+    }
+}
+
+test "a write answers in JSON with the new state" {
+    assert std.text.contains(recorded(["volume", "30", "--json"]), "\"volume\": 30,")
+    assert std.text.contains(recorded(["mute", "-j"]), "\"muted\": true,")
+}
+
+test "JSON text escapes quotes, control characters and HTML" {
+    let device = macmix.audio.Device { uid: "a\"b\\c<d>&e", name: "Tab\there", is_default: false, alive: true, channels: 2, volume: .None, muted: .None }
+    let text = device_json(0, device, "")
+    assert std.text.contains(text, "\"uid\": \"a\\\"b\\\\c\\u003cd\\u003e\\u0026e\"")
+    assert std.text.contains(text, "\"name\": \"Tab\\there\"")
+    assert std.text.contains(text, "\"default\": false")
+}
+
+test "colour is added for a terminal, and never to JSON, names or scripts" {
+    provide { macmix.audio.Backend.Fake } {
+        let plain = execute(["list"])?
+        let painted = execute_for(["list"], true)?
+        assert !std.text.contains(plain, "\u{1b}")
+        // Cyan bar, green default marker, bold default name, yellow "muted".
+        for wanted in ["\u{1b}[36m██████████\u{1b}[0m", "\u{1b}[32m●\u{1b}[0m", "\u{1b}[1mSpeakers", "\u{1b}[33mmuted\u{1b}[0m", "\u{1b}[2mfixed volume\u{1b}[0m"] {
+            assert std.text.contains(painted, wanted)
+        }
+        // A muted bar is dimmed, not cyan.
+        assert std.text.contains(painted, "\u{1b}[2m████\u{1b}[0m")
+        assert std.text.contains(execute_for(["help"], true)?, "\u{1b}[1mUsage\u{1b}[0m")
+        for line in ["list --json", "list --names", "volume", "completion zsh", "version"] {
+            assert !std.text.contains(execute_for(std.text.split(line, " "), true)?, "\u{1b}")
+        }
+    }
+}
+
+test "completion prints a script for each shell" {
+    provide { macmix.audio.Backend.Fake } {
+        assert std.text.starts_with(execute(["completion", "fish"])?, "# macmix completion for fish.")
+        assert std.text.contains(execute(["completion", "FISH"])?, "complete -c macmix -s j -l json -d 'Print JSON'")
+        assert std.text.starts_with(execute(["completion", "zsh"])?, "#compdef macmix\n")
+        // The scripts are full of shell syntax that must come through untouched.
+        assert std.text.contains(execute(["completion", "zsh"])?, r#"outputs=("${(@f)$(macmix list --names 2>/dev/null)}")"#)
+        assert std.text.contains(execute(["completion", "bash"])?, r#"COMPREPLY=($(compgen -W $'up\ndown\nmax' -- "$cur"))"#)
+        assert std.text.ends_with(execute(["completion", "bash"])?, "complete -F _macmix macmix\n")
+    }
+    assert recorded(["completion"]) == "usage: which shell? Use: macmix completion bash, zsh, or fish\n[]"
+    assert recorded(["completion", "tcsh"]) == "usage: no completion for \"tcsh\". Use bash, zsh, or fish\n[]"
+    assert recorded(["completio"]) == "usage: unknown command \"completio\". Did you mean \"completion\"?\n[]"
+}
+
+test "help names the JSON flag and shows examples" {
+    provide { macmix.audio.Backend.Fake } {
+        let text = execute(["help"])?
+        assert std.text.contains(text, "  -j, --json               print JSON for scripts\n")
+        assert std.text.contains(text, "Examples\n  macmix up                         # louder by 5%\n")
+    }
+}

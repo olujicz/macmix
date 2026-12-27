@@ -1,0 +1,5 @@
+namespace macmix.cli
+
+/// What "macmix version" prints. scripts/build-release.sh replaces this file
+/// with the release's version in the copy it builds.
+pub const VERSION: str = "(devel)"

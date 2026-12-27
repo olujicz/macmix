@@ -1,0 +1,1309 @@
+/// The mixer: one column per output with a vertical bar, like alsamixer.
+/// Every action targets the focused output's UID, never "the default".
+///
+/// A key changes what is on screen at once and queues the write. One write is
+/// in flight at a time on a worker task; volume changes made meanwhile collapse
+/// into one per output, and mute, switch and refresh wait their turn.
+namespace macmix.screen
+
+pub enum Msg {
+    /// Core Audio reported a change made outside the mixer.
+    Changed,
+    /// A quarter of a second passed.
+    Tick,
+    /// Core Audio can no longer report changes, so the clock takes over.
+    WatchEnded,
+    /// The call in flight ended; failure is empty when it worked, and devices
+    /// holds what a list call read.
+    Finished { failure: str, devices: Vec<macmix.audio.Device> },
+}
+
+/// A volume level wanted for, or remembered about, one output.
+pub struct Request { uid: str, percent: u64 }
+
+@derive(std.Eq, Copy)
+pub enum ActionKind { Refresh, Mute, Switch }
+
+/// A refresh, mute or switch waiting for the write in flight to end.
+pub struct Pending { kind: ActionKind, uid: str }
+
+/// One backend call, carried out on the worker task.
+pub enum Job {
+    List,
+    Volume { uid: str, percent: u64 },
+    Mute { uid: str, muted: bool },
+    Switch { uid: str },
+}
+
+pub struct State {
+    outputs: Vec<macmix.audio.Device>
+    /// The focused output, by UID so focus survives a device list change.
+    focus: str
+    error: str
+    /// The error came from reading the device list, so the next good read clears it.
+    list_failed: bool
+    /// Why a key did nothing. Unlike a notice it stays until the next key.
+    warning: str
+    notice: str
+    /// Ticks the notice has been shown for; it clears itself after NOTICE_TICKS.
+    notice_age: u64
+    /// Ticks since the device list was last read on the clock.
+    poll_age: u64
+    /// Core Audio tells us about changes, so the clock only has to catch what it misses.
+    watched: bool
+    /// The terminal has a light background.
+    light: bool
+    help: bool
+    /// The first output shown when the terminal is too narrow for all of them.
+    window: u64
+    width: u64
+    height: u64
+    /// Volume writes not yet sent, one per output, in the order first touched.
+    queued: Vec<Request>
+    actions: Vec<Pending>
+    /// The device list was read at least once, or tried.
+    loaded: bool
+    /// The device list should be read as soon as nothing is in flight.
+    reload: bool
+    /// The call in flight reads the device list.
+    listing: bool
+    /// A call is in flight, for a write to flying_uid; flying_percent is set for a volume write.
+    busy: bool
+    flying_uid: str
+    flying_percent: Option<u64>
+    switch_name: str
+    /// The level each previewed output had before, to roll back to on failure.
+    baselines: Vec<Request>
+    mute_pending: bool
+    mute_uid: str
+    mute_previous: bool
+    dragging: bool
+    drag_uid: str
+}
+
+@derive(Copy)
+pub enum Key {
+    VolumeBy { delta: i64 },
+    VolumeTo { level: i64 },
+    FocusPrevious,
+    FocusNext,
+    FocusDefault,
+    Switch,
+    Mute,
+    Refresh,
+    Help,
+    Escape,
+    Quit,
+}
+
+priv const MAX_COLUMN: u64 = 18
+priv const MIN_COLUMN: u64 = 10
+priv const MAX_BAR_ROWS: u64 = 10
+priv const MIN_BAR_ROWS: u64 = 3
+/// The rows a column adds to its bar: level, two frame rows, state, name, role.
+priv const COLUMN_LABEL_ROWS: u64 = 6
+/// The shortest terminal that gets the full list of shortcuts.
+priv const FULL_HELP_ROWS: u64 = 20
+priv const STEP: i64 = 5
+priv const FINE_STEP: i64 = 1
+priv const COARSE_STEP: i64 = 25
+/// The clock beats every TICK_MS. A notice stays about 1.2 s; the device list is
+/// read every 5 s when Core Audio reports changes, and every second when it cannot.
+priv const TICK_MS: u64 = 250
+priv const NOTICE_TICKS: u64 = 5
+priv const WATCHED_POLL_TICKS: u64 = 20
+priv const UNWATCHED_POLL_TICKS: u64 = 4
+/// A bar row fills in eighths; a column this wide has room for the scale.
+priv const FILL_LEVELS: u64 = 8
+priv const GUTTER_COLUMN: u64 = 12
+/// Levels from which a bar turns amber, then red.
+priv const AMBER_VOLUME: u64 = 81
+priv const RED_VOLUME: u64 = 95
+
+pub fn new_state() -> State {
+    State {
+        outputs: [], focus: "", error: "", list_failed: false, warning: "", notice: "", notice_age: 0, poll_age: 0, watched: true, light: false, help: false,
+        window: 0, width: 80, height: 24, queued: [], actions: [],
+        loaded: false, reload: false, listing: false, busy: false, flying_uid: "", flying_percent: .None, switch_name: "",
+        baselines: [], mute_pending: false, mute_uid: "", mute_previous: false,
+        dragging: false, drag_uid: "",
+    }
+}
+
+pub fn index_of(state: State, uid: str) -> Option<u64> {
+    for i in 0..state.outputs.len() {
+        if state.outputs[i].uid == uid { return .Some(i) }
+    }
+    .None
+}
+
+pub fn focus_index(state: State) -> Option<u64> {
+    index_of(state, state.focus)
+}
+
+priv fn default_index(state: State) -> Option<u64> {
+    for i in 0..state.outputs.len() {
+        if state.outputs[i].is_default { return .Some(i) }
+    }
+    .None
+}
+
+/// Keeps focus on the same output while it exists; failing that it goes to the
+/// default, and with no default it stays near position was.
+priv fn refocus(mut state: State, was: u64) {
+    if focus_index(state) is .Some(_) { return }
+    let count = state.outputs.len()
+    if count == 0 {
+        state.focus = ""
+        return
+    }
+    let at = if default_index(state) is .Some(i) { i } else { std.num.min(was, count - 1) }
+    state.focus = state.outputs[at].uid.clone()
+}
+
+priv fn clear_status(mut state: State) {
+    state.error = ""
+    state.list_failed = false
+    state.warning = ""
+    state.notice = ""
+}
+
+priv fn has_request(list: Vec<Request>, uid: str) -> bool {
+    for request in list {
+        if request.uid == uid { return true }
+    }
+    false
+}
+
+priv fn without(list: Vec<Request>, uid: str) -> Vec<Request> {
+    let out: Vec<Request> = []
+    for request in list {
+        if request.uid != uid { out.push(Request { uid: request.uid.clone(), percent: request.percent }) }
+    }
+    out
+}
+
+/// Replaces the level kept for an output, or adds it at the end.
+priv fn with_request(list: Vec<Request>, uid: str, percent: u64) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let found = false
+    for request in list {
+        if request.uid == uid {
+            out.push(Request { uid: uid.clone(), percent })
+            found = true
+        } else {
+            out.push(Request { uid: request.uid.clone(), percent: request.percent })
+        }
+    }
+    if !found { out.push(Request { uid: uid.clone(), percent }) }
+    out
+}
+
+/// The user has work the backend has not finished. A background refresh must
+/// not run then: it would overwrite the preview and the write behind it.
+pub fn pending_work(state: State) -> bool {
+    state.busy || state.reload || state.queued.len() > 0 || state.actions.len() > 0
+}
+
+priv fn preview(mut state: State, uid: str, percent: u64) {
+    if index_of(state, uid) is .Some(i) && state.outputs[i].volume is .Some(_) {
+        state.outputs[i].volume = .Some(percent)
+    }
+}
+
+/// Puts the levels still on their way back on top of a fresh device list.
+priv fn reapply(mut state: State) {
+    if state.busy && state.flying_percent is .Some(percent) {
+        let uid = state.flying_uid.clone()
+        preview(mut state, uid, percent)
+    }
+    for i in 0..state.queued.len() {
+        let uid = state.queued[i].uid.clone()
+        let percent = state.queued[i].percent
+        preview(mut state, uid, percent)
+    }
+}
+
+/// Asks for the outputs to be read again. The worker does it, so a device that
+/// is slow to answer never freezes the keyboard.
+pub fn request_load(mut state: State) {
+    state.reload = true
+}
+
+/// Takes in what the worker read, or why it could not.
+priv fn listed(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
+    state.loaded = true
+    if failure.len() > 0 {
+        // An error from a write, not yet read, matters more than this one.
+        if state.error.len() == 0 || state.list_failed {
+            state.error = "could not read audio outputs: $failure"
+            state.list_failed = true
+        }
+        state.actions = []
+        state.warning = ""
+        state.notice = ""
+        return
+    }
+    if state.list_failed { state.error = "" }
+    state.list_failed = false
+    let was = focus_index(state) ?? 0
+    state.outputs = macmix.audio.outputs(move devices)
+    refocus(mut state, was)
+    reapply(mut state)
+}
+
+/// Core Audio reported a change from outside.
+pub fn changed(mut state: State) {
+    if !pending_work(state) && !state.dragging { request_load(mut state) }
+}
+
+/// One beat of the clock: retires a notice that has been read, and asks for the
+/// device list again when it is due. Returns whether the screen changed.
+pub fn tick(mut state: State) -> bool {
+    let dirty = false
+    if state.notice.len() > 0 {
+        state.notice_age = state.notice_age + 1
+        if state.notice_age >= NOTICE_TICKS {
+            state.notice = ""
+            state.notice_age = 0
+            dirty = true
+        }
+    }
+    state.poll_age = state.poll_age + 1
+    let due = if state.watched { WATCHED_POLL_TICKS } else { UNWATCHED_POLL_TICKS }
+    if state.poll_age >= due {
+        state.poll_age = 0
+        // Never read over a preview or the write queued behind it.
+        changed(mut state)
+    }
+    dirty
+}
+
+priv fn change_volume(mut state: State, key: Key) {
+    let .Some(at) = focus_index(state) else {
+        state.warning = "Volume unavailable for the focused output"
+        return
+    }
+    let name = state.outputs[at].name.clone()
+    let uid = state.outputs[at].uid.clone()
+    let .Some(now) = state.outputs[at].volume else {
+        state.warning = "$name has a fixed volume. Change it on the device itself"
+        return
+    }
+    let current = now.to_i64()
+    let wanted = match key {
+        .VolumeBy { delta } => current + delta,
+        .VolumeTo { level } => level,
+        _ => current,
+    }
+    let target: u64 = if wanted < 0 { 0 } else if wanted > 100 { 100 } else { wanted.to_u64() }
+    if target == now && !state.busy { return }
+    if !has_request(state.baselines, uid) { state.baselines.push(Request { uid: uid.clone(), percent: now }) }
+    // Show the level at once, so held keys keep pace with the keyboard, not
+    // with the round trip to Core Audio.
+    state.outputs[at].volume = .Some(target)
+    let queued = with_request(state.queued, uid, target)
+    state.queued = queued
+}
+
+/// Takes in one key. Nothing is written here: writes are queued, and
+/// next_job hands them out one at a time.
+pub fn act(mut state: State, key: Key) -> tui.Action {
+    // Help takes the keyboard: nothing behind it may change while it is open.
+    if state.help {
+        match key {
+            .Quit => return .Quit,
+            .Help => { state.help = false },
+            .Escape => { state.help = false },
+            _ => {},
+        }
+        return .Redraw
+    }
+    clear_status(mut state)
+    let count = state.outputs.len()
+    let at = focus_index(state)
+    match key {
+        .Quit => return .Quit,
+        .Escape => return .Quit,
+        .Help => { state.help = true },
+        .Refresh => {
+            if !pending_work(state) {
+                request_load(mut state)
+            } else if state.actions.len() == 0 || state.actions[state.actions.len() - 1].kind != .Refresh {
+                state.actions.push(Pending { kind: .Refresh, uid: "" })
+            }
+        },
+        .FocusDefault => {
+            if default_index(state) is .Some(i) {
+                state.focus = state.outputs[i].uid.clone()
+            } else {
+                state.warning = "No default output available"
+            }
+        },
+        .FocusPrevious => {
+            if at is .Some(i) && count > 0 { state.focus = state.outputs[(i + count - 1) % count].uid.clone() }
+        },
+        .FocusNext => {
+            if at is .Some(i) && count > 0 { state.focus = state.outputs[(i + 1) % count].uid.clone() }
+        },
+        // Queued against the output focused now, wherever focus is when it runs.
+        .Mute => { state.actions.push(Pending { kind: .Mute, uid: state.focus.clone() }) },
+        .Switch => { state.actions.push(Pending { kind: .Switch, uid: state.focus.clone() }) },
+        _ => change_volume(mut state, key),
+    }
+    .Redraw
+}
+
+priv fn start_mute(mut state: State, uid: str) -> Option<Job> {
+    let .Some(i) = index_of(state, uid) else {
+        state.warning = "Mute unavailable for the focused output"
+        return .None
+    }
+    let .Some(previous) = state.outputs[i].muted else {
+        state.warning = "${state.outputs[i].name} cannot be muted from software"
+        return .None
+    }
+    state.mute_pending = true
+    state.mute_uid = uid.clone()
+    state.mute_previous = previous
+    state.outputs[i].muted = .Some(!previous)
+    state.busy = true
+    state.flying_uid = uid.clone()
+    state.flying_percent = .None
+    // Write the state now on screen instead of toggling, so a mute changed
+    // elsewhere since the last read cannot flip it the wrong way.
+    .Some(.Mute { uid: uid.clone(), muted: !previous })
+}
+
+priv fn start_switch(mut state: State, uid: str) -> Option<Job> {
+    let .Some(i) = index_of(state, uid) else {
+        state.warning = "No output is focused"
+        return .None
+    }
+    let name = state.outputs[i].name.clone()
+    if state.outputs[i].is_default {
+        state.notice = "Already default: $name"
+        state.notice_age = 0
+        return .None
+    }
+    state.busy = true
+    state.flying_uid = uid.clone()
+    state.flying_percent = .None
+    state.switch_name = name
+    .Some(.Switch { uid: uid.clone() })
+}
+
+priv fn start_list(mut state: State) -> Option<Job> {
+    state.reload = false
+    state.busy = true
+    state.listing = true
+    .Some(.List)
+}
+
+/// The next call to make, if nothing is in flight: a wanted read of the device
+/// list, then the oldest queued volume, then the waiting actions in the order
+/// they were pressed.
+pub fn next_job(mut state: State) -> Option<Job> {
+    if state.busy { return .None }
+    if state.reload { return start_list(mut state) }
+    if state.queued.len() > 0 {
+        let uid = state.queued[0].uid.clone()
+        let percent = state.queued[0].percent
+        let rest = without(state.queued, uid)
+        state.queued = rest
+        state.busy = true
+        state.flying_uid = uid.clone()
+        state.flying_percent = .Some(percent)
+        return .Some(.Volume { uid, percent })
+    }
+    loop {
+        if state.actions.len() == 0 { break }
+        let kind = state.actions[0].kind
+        let uid = state.actions[0].uid.clone()
+        let rest: Vec<Pending> = []
+        for i in 1..state.actions.len() {
+            rest.push(Pending { kind: state.actions[i].kind, uid: state.actions[i].uid.clone() })
+        }
+        state.actions = rest
+        let job = match kind {
+            .Refresh => start_list(mut state),
+            .Mute => start_mute(mut state, uid),
+            .Switch => start_switch(mut state, uid),
+        }
+        if job is .Some(_) { return job }
+    }
+    .None
+}
+
+/// Makes one backend call and says how it ended. It runs on the worker task.
+pub fn run_job(job: Job) -> Msg needs { macmix.audio.Backend } {
+    let devices: Vec<macmix.audio.Device> = []
+    let failure = try {
+        match job {
+            .List => { devices = macmix.audio.Backend.list()? },
+            .Volume { uid, percent } => macmix.audio.Backend.set_volume(uid, percent)?,
+            .Mute { uid, muted } => macmix.audio.Backend.set_mute(uid, muted)?,
+            .Switch { uid } => macmix.audio.Backend.set_default_output(uid)?,
+        }
+        ""
+    } catch { macmix.audio.Failed { message } => message }
+    .Finished { failure, devices }
+}
+
+/// The call in flight ended. A failed write rolls the previews back, drops the
+/// waiting actions and stays on the status line until the next key.
+pub fn finish(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
+    if state.listing {
+        state.listing = false
+        state.busy = false
+        listed(mut state, failure, move devices)
+        return
+    }
+    let uid = state.flying_uid.clone()
+    let percent = state.flying_percent
+    let switched_to = state.switch_name.clone()
+    state.busy = false
+    state.flying_uid = ""
+    state.flying_percent = .None
+    state.switch_name = ""
+    if failure.len() > 0 {
+        clear_status(mut state)
+        state.error = failure.clone()
+        for i in 0..state.baselines.len() {
+            let previewed = state.baselines[i].uid.clone()
+            let before = state.baselines[i].percent
+            preview(mut state, previewed, before)
+        }
+        if state.mute_pending {
+            if index_of(state, state.mute_uid) is .Some(i) { state.outputs[i].muted = .Some(state.mute_previous) }
+        }
+        state.mute_pending = false
+        if !has_request(state.queued, uid) {
+            let kept = without(state.baselines, uid)
+            state.baselines = kept
+        }
+        if state.queued.len() == 0 { state.baselines = [] }
+        // Running what was queued behind a failed write would clear the
+        // error before anyone has read it.
+        state.actions = []
+        request_load(mut state)
+        return
+    }
+    state.mute_pending = false
+    if percent is .Some(level) {
+        // A later write to the same output rolls back to this level, not to
+        // the one before it.
+        let kept = if has_request(state.queued, uid) { with_request(state.baselines, uid, level) } else { without(state.baselines, uid) }
+        state.baselines = kept
+    }
+    if switched_to.len() > 0 {
+        state.notice = "Default output: $switched_to"
+        state.notice_age = 0
+    }
+    // More volume to send: read the result after the last write, not each one.
+    if state.queued.len() > 0 { return }
+    request_load(mut state)
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// What a piece of text is, so colour is chosen in one place.
+@derive(std.Eq, Copy)
+pub enum Ink { Plain, Title, Quiet, Default, Focus, Frame, Busy, Green, Amber, Red, Muted, MutedPartial, Track, Fixed, Error, Notice, Key }
+
+/// What is behind a bar cell. A partial block covers only part of its cell,
+/// so the rest must show the same track as the empty rows above it.
+@derive(std.Eq, Copy)
+pub enum Ground { None, Track, MutedTrack }
+
+pub struct Span { text: str, ink: Ink, ground: Ground }
+
+priv fn span(text: str, ink: Ink) -> Span {
+    Span { text: text.clone(), ink, ground: .None }
+}
+
+priv fn backed(text: str, ink: Ink, ground: Ground) -> Span {
+    Span { text: text.clone(), ink, ground }
+}
+
+priv fn same(piece: Span) -> Span {
+    Span { text: piece.text.clone(), ink: piece.ink, ground: piece.ground }
+}
+
+priv fn line_width(line: Vec<Span>) -> u64 {
+    let total: u64 = 0
+    for piece in line { total += macmix.cli.width(piece.text) }
+    total
+}
+
+pub fn line_text(line: Vec<Span>) -> str {
+    let out = ""
+    for piece in line { out.push(piece.text) }
+    out
+}
+
+priv fn repeat(piece: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(piece) }
+    out
+}
+
+/// As much of the start of the text as cells hold.
+priv fn head_of(text: str, cells: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        let longer = out.clone()
+        std.text.push_char(mut longer, c)
+        if macmix.cli.width(longer) > cells { break }
+        out = longer
+    }
+    out
+}
+
+/// As much of the end of the text as cells hold, never starting with a mark
+/// that belongs to the character cut off before it.
+priv fn tail_of(text: str, cells: u64) -> str {
+    let all: Vec<std.text.Char> = []
+    for c in text.chars() { all.push(c) }
+    let from: u64 = 0
+    while from < all.len() {
+        if std.text.char_width(all[from]) > 0 {
+            let out = ""
+            for i in from..all.len() { std.text.push_char(mut out, all[i]) }
+            if macmix.cli.width(out) <= cells { return out }
+        }
+        from += 1
+    }
+    ""
+}
+
+/// The text cut to at most cells terminal cells, with an ellipsis when cut.
+priv fn fit(text: str, cells: u64) -> str {
+    if macmix.cli.width(text) <= cells { return text.clone() }
+    if cells == 0 { return "" }
+    "${head_of(text, cells - 1)}…"
+}
+
+/// A device name cut in the middle: similar outputs often differ only at the
+/// end, as in "Studio Display (Left)" and "Studio Display (Right)".
+priv fn fit_name(name: str, cells: u64) -> str {
+    if cells <= 3 || macmix.cli.width(name) <= cells { return fit(name, cells) }
+    let right = (cells - 1) / 2
+    "${head_of(name, cells - 1 - right)}…${tail_of(name, right)}"
+}
+
+/// The line cut to the width and padded on the left by lead cells.
+priv fn placed(line: Vec<Span>, lead: u64, width: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    if lead > 0 { out.push(span(repeat(" ", lead), .Plain)) }
+    if line_width(line) > width {
+        let ink = if line.len() > 0 { line[0].ink } else { Ink.Plain }
+        out.push(span(fit(line_text(line), width), ink))
+    } else {
+        for piece in line { out.push(same(piece)) }
+    }
+    out
+}
+
+priv fn centered(line: Vec<Span>, cells: u64) -> Vec<Span> {
+    let used = std.num.min(line_width(line), cells)
+    let free = cells - used
+    let out = placed(line, free / 2, cells)
+    if free - free / 2 > 0 { out.push(span(repeat(" ", free - free / 2), .Plain)) }
+    out
+}
+
+priv fn pad_right(text: str, cells: u64) -> str {
+    let out = text.clone()
+    let used = macmix.cli.width(text)
+    if used < cells { out.push(repeat(" ", cells - used)) }
+    out
+}
+
+priv fn level_label(device: macmix.audio.Device) -> str {
+    let level = if device.volume is .Some(percent) { "$percent%" } else { "fixed" }
+    if device.muted is .Some(on) { return if on { "$level muted" } else { level } }
+    if device.volume is .Some(_) { "$level, mute n/a" } else { level }
+}
+
+/// The colour of one filled bar row: the part of a loud bar above the amber
+/// and red levels is drawn in those colours.
+pub fn band(percent: u64, row: u64, rows: u64, top_filled: u64) -> Ink {
+    if percent < AMBER_VOLUME { return .Green }
+    let level = if row == top_filled { percent } else { (rows - row) * 100 / rows }
+    if level >= RED_VOLUME { .Red } else if level >= AMBER_VOLUME { .Amber } else { .Green }
+}
+
+/// How full a bar row is, from 0 to FILL_LEVELS: a level between two rows
+/// shows as a partial block on the row it has reached.
+pub fn row_fill(percent: u64, row: u64, rows: u64) -> u64 {
+    if rows == 0 || row >= rows { return 0 }
+    let units = std.num.min((percent * rows * FILL_LEVELS + 50) / 100, rows * FILL_LEVELS)
+    let from_bottom = rows - 1 - row
+    if from_bottom < units / FILL_LEVELS { return FILL_LEVELS }
+    if from_bottom == units / FILL_LEVELS { units % FILL_LEVELS } else { 0 }
+}
+
+/// The scale beside the focused bar: the top row is 100, the bottom row 0.
+priv fn scale_marker(row: u64, rows: u64) -> str {
+    if row == 0 { return "100" }
+    if row + 1 == rows { return "  0" }
+    if row == (rows - 1) / 2 { " 50" } else { "   " }
+}
+
+/// One bar row between its frame edges. With colour the track is a
+/// background; without, it is drawn, so the bar's extent is never colour alone.
+priv fn bar_cell(device: macmix.audio.Device, row: u64, rows: u64, plain: bool) -> Span {
+    // Hatched like a greyed-out control: there is a tube, but no level to move.
+    let .Some(percent) = device.volume else { return span("╱╱", .Fixed) }
+    let muted = device.muted is .Some(on) && on
+    let ground: Ground = if muted { .MutedTrack } else { .Track }
+    let fill = row_fill(percent, row, rows)
+    if fill == 0 { return if plain { span("░░", .Track) } else { backed("  ", .Plain, ground) } }
+    let top_filled = rows - std.num.min(rows, (percent * rows + 50) / 100)
+    if fill >= FILL_LEVELS {
+        return if muted { backed("▒▒", .Muted, ground) } else { backed("██", band(percent, row, rows, top_filled), ground) }
+    }
+    let glyph = ["▁", "▂", "▃", "▄", "▅", "▆", "▇"][fill - 1]
+    backed("$glyph$glyph", if muted { Ink.MutedPartial } else { band(percent, row, rows, top_filled) }, ground)
+}
+
+/// One output as a column of lines, top to bottom. Colour is never the only
+/// cue: a muted bar is drawn with ▒, a fixed-level output with a ╱ hatch, and the
+/// focused column has a heavy frame.
+priv fn column(device: macmix.audio.Device, focused: bool, busy: bool, cells: u64, bar_rows: u64, plain: bool) -> Vec<Vec<Span>> {
+    let lines: Vec<Vec<Span>> = []
+    let frame: Ink = if busy { .Busy } else if focused { .Focus } else { .Frame }
+    let side = if focused { "┃" } else { "│" }
+    let muted = device.muted is .Some(on) && on
+    let label: Ink = if focused { .Focus } else { .Plain }
+    let scaled = focused && cells >= GUTTER_COLUMN && device.volume is .Some(_)
+    lines.push(centered([span(if device.volume is .Some(percent) { "$percent%" } else { "fixed" }, label)], cells))
+    lines.push(centered([span(if focused { "┏━━┓" } else { "┌──┐" }, frame)], cells))
+    for row in 0..bar_rows {
+        let parts: Vec<Span> = []
+        // The scale sits left of the bar, balanced on the right so the bar stays centred.
+        if scaled { parts.push(span("${scale_marker(row, bar_rows)} ", .Quiet)) }
+        parts.push(span(side, frame))
+        parts.push(bar_cell(device, row, bar_rows, plain))
+        parts.push(span(side, frame))
+        if scaled { parts.push(span("    ", .Plain)) }
+        lines.push(centered(parts, cells))
+    }
+    lines.push(centered([span(if focused { "┗━━┛" } else { "└──┘" }, frame)], cells))
+    let mute_missing = device.volume is .Some(_) && device.muted is .None
+    lines.push(centered([if mute_missing { span("mute n/a", .Quiet) } else { span(if muted { "muted" } else { "" }, .Muted) }], cells))
+    lines.push(centered([span(fit_name(device.name, cells - 2), label)], cells))
+    lines.push(centered([span(if device.is_default { "● default" } else { "" }, .Default)], cells))
+    lines
+}
+
+/// The focused output in words, on the line under the title.
+priv fn summary(state: State, at: u64, width: u64) -> Vec<Span> {
+    let device = state.outputs[at]
+    let level = if device.volume is .Some(percent) { "$percent%" } else { "n/a" }
+    let word = "FIXED"
+    let ink: Ink = .Fixed
+    if device.volume is .Some(_) {
+        if device.muted is .Some(on) {
+            word = if on { "MUTED" } else { "READY" }
+            ink = if on { .Muted } else { .Default }
+        } else {
+            word = "MUTE N/A"
+        }
+    }
+    if (state.busy && state.flying_uid == device.uid) || has_request(state.queued, device.uid) {
+        word = "SAVING…"
+        ink = .Busy
+    }
+    let gap = "  ·  "
+    let tail = macmix.cli.width(level) + 5 + macmix.cli.width(word)
+    let channels = if device.channels > 0 && width >= 64 { "${device.channels}ch" } else { "" }
+    let name_cells = std.num.min(macmix.cli.width(device.name), 16)
+    // As the terminal narrows, the least needed words go first: the channel
+    // count, then DEFAULT (the column says it too), then the FOCUSED label.
+    let lead = true
+    let role = device.is_default
+    loop {
+        let taken = tail + 5
+        if lead { taken += 7 + 5 }
+        if channels.len() > 0 { taken += 5 + macmix.cli.width(channels) }
+        if role { taken += 5 + 7 }
+        if width >= taken + name_cells {
+            let line: Vec<Span> = []
+            if lead {
+                line.push(span("FOCUSED", .Focus))
+                line.push(span(gap, .Quiet))
+            }
+            line.push(span(fit_name(device.name, width - taken), .Focus))
+            line.push(span(gap, .Quiet))
+            line.push(span(level, .Default))
+            line.push(span(gap, .Quiet))
+            line.push(span(word, ink))
+            if channels.len() > 0 {
+                line.push(span(gap, .Quiet))
+                line.push(span(channels, .Quiet))
+            }
+            if role {
+                line.push(span(gap, .Quiet))
+                line.push(span("DEFAULT", .Default))
+            }
+            return line
+        }
+        if channels.len() > 0 { channels = "" } else if role { role = false } else if lead { lead = false } else { break }
+    }
+    // No room for the name: the column under it carries it.
+    if width >= tail { return [span(level, .Default), span(gap, .Quiet), span(word, ink)] }
+    [span(word, ink)]
+}
+
+/// How many columns fit side by side; 0 when not even one does.
+pub fn visible_columns(count: u64, width: u64) -> u64 {
+    if width < MIN_COLUMN { return 0 }
+    std.num.min(count, width / MIN_COLUMN)
+}
+
+/// The first output shown when not all fit: the window moves only as far as
+/// it must to keep the focused output in view.
+pub fn window_start(state: State, visible: u64) -> u64 {
+    let total = state.outputs.len()
+    if visible == 0 || visible >= total { return 0 }
+    let at = if focus_index(state) is .Some(i) { i } else { 0 }
+    let start = std.num.min(at, state.window)
+    if at >= start + visible { start = at + 1 - visible }
+    if start + visible > total { start = total - visible }
+    start
+}
+
+/// The footer names only what the focused output can do.
+priv fn footer_items(state: State) -> Vec<str> {
+    let items: Vec<str> = []
+    if focus_index(state) is .Some(i) {
+        if state.outputs[i].volume is .Some(_) { items.push("↑↓ volume") }
+        items.push("←→ focus")
+        items.push("Enter switch")
+        if state.outputs[i].muted is .Some(on) { items.push(if on { "m unmute" } else { "m mute" }) }
+    }
+    items.push("r refresh")
+    items.push("? help")
+    items.push("q quit")
+    items
+}
+
+/// Lays the items out on as many lines as the width needs, so none is cut.
+priv fn wrap(items: Vec<str>, width: u64) -> Vec<Vec<Span>> {
+    let lines: Vec<Vec<Span>> = []
+    let line: Vec<Span> = []
+    for item in items {
+        if line.len() > 0 && line_width(line) + 2 + macmix.cli.width(item) > width {
+            lines.push(line)
+            line = []
+        }
+        if line.len() > 0 { line.push(span("  ", .Plain)) }
+        let words = std.text.split(item, " ")
+        line.push(span(words[0], .Key))
+        line.push(span(" ${words[1]}", .Quiet))
+    }
+    if line.len() > 0 { lines.push(line) }
+    lines
+}
+
+/// The first wording that fits the width, or the shortest one.
+priv fn first_fit(wordings: Vec<str>, width: u64) -> str {
+    for wording in wordings {
+        if macmix.cli.width(wording) <= width { return wording.clone() }
+    }
+    wordings[wordings.len() - 1].clone()
+}
+
+/// Cuts the screen to the terminal and centres each line.
+priv fn clip(lines: Vec<Vec<Span>>, width: u64, height: u64) -> Vec<Vec<Span>> {
+    let out: Vec<Vec<Span>> = []
+    for line in lines {
+        if out.len() < height {
+            let used = std.num.min(line_width(line), width)
+            let row = placed(line, (width - used) / 2, width)
+            // An empty row still takes its line on screen.
+            if row.len() == 0 && width > 0 { row.push(span(" ", .Plain)) }
+            out.push(row)
+        }
+    }
+    out
+}
+
+priv fn help_lines(state: State, height: u64) -> Vec<Vec<Span>> {
+    let has_volume = false
+    let mute = ""
+    if focus_index(state) is .Some(i) {
+        has_volume = state.outputs[i].volume is .Some(_)
+        if state.outputs[i].muted is .Some(on) { mute = if on { "unmute" } else { "mute" } }
+    }
+    let lines: Vec<Vec<Span>> = []
+    // A very short terminal keeps the way out on the first line.
+    if height < 6 {
+        lines.push([span("? close help · q quit", .Key)])
+        lines.push([span(if has_volume { "↑↓ volume · ←→ focus · Enter switch" } else { "←→ focus · Enter switch" }, .Quiet)])
+        lines.push([span(if mute.len() > 0 { "m $mute · r refresh · Esc close" } else { "r refresh · Esc close" }, .Quiet)])
+        return lines
+    }
+    lines.push([span("Keyboard shortcuts", .Title)])
+    if height < FULL_HELP_ROWS {
+        if has_volume { lines.push([span("↑↓/kj vol  ⇧↑↓ 1%  0–9 set", .Quiet)]) }
+        lines.push([span("←→/hl focus  d default  Enter switch", .Quiet)])
+        lines.push([span(if mute.len() > 0 { "m/Space $mute  r refresh  ?/Esc close" } else { "r refresh  ?/Esc close" }, .Quiet)])
+        lines.push([])
+        lines.push([span("? / Esc close help  q quit", .Key)])
+        return lines
+    }
+    let entries: Vec<str> = []
+    if has_volume {
+        entries.push("↑ / k=volume up")
+        entries.push("↓ / j=volume down")
+        entries.push("⇧↑ / K=fine up")
+        entries.push("⇧↓ / J=fine down")
+        entries.push("PgUp=coarse up")
+        entries.push("PgDn=coarse down")
+        entries.push("Home=full volume")
+        entries.push("End=silence")
+        entries.push("0 – 9=set 0–90%")
+    }
+    entries.push("← / h=previous output")
+    entries.push("→ / l=next output")
+    entries.push("d=default output")
+    entries.push("Enter=switch")
+    if mute.len() > 0 { entries.push("m=$mute") }
+    entries.push("r=refresh")
+    lines.push([])
+    for entry in entries {
+        let pair = std.text.split(entry, "=")
+        lines.push([span(pad_right(pair[0], 9), .Key), span(pad_right(pair[1], 16), .Quiet)])
+    }
+    lines.push([])
+    lines.push([span(if has_volume { "Mouse: wheel or drag a bar · click focuses" } else { "Mouse: click focuses an output" }, .Quiet)])
+    lines.push([span("? / Esc close help  q quit", .Key)])
+    lines
+}
+
+/// The title and, when the default output is not on screen, its name and
+/// level: it is what the Mac plays through, wherever focus is.
+priv fn title_line(state: State, default_shown: bool, width: u64) -> Vec<Span> {
+    let line: Vec<Span> = [span("MacMix", .Title)]
+    let .Some(at) = default_index(state) else {
+        if width >= 6 + 5 + 17 {
+            line.push(span("  ·  ", .Quiet))
+            line.push(span("no default output", .Quiet))
+        }
+        return line
+    }
+    if default_shown { return line }
+    let level = level_label(state.outputs[at])
+    let taken = 6 + 5 + 2 + 1 + macmix.cli.width(level)
+    let name = state.outputs[at].name.clone()
+    if width >= taken + std.num.min(macmix.cli.width(name), 8) {
+        line.push(span("  ·  ", .Quiet))
+        line.push(span("● ${fit_name(name, width - taken)} $level", .Default))
+    }
+    line
+}
+
+priv fn status_line(state: State) -> Vec<Span> {
+    if state.error.len() > 0 { return [span("✗ ${state.error}", .Error)] }
+    if state.warning.len() > 0 { return [span("! ${state.warning}", .Amber)] }
+    if state.notice.len() > 0 { return [span(state.notice, .Notice)] }
+    []
+}
+
+/// The focused output in two lines, for a terminal too short for bars.
+priv fn compact(state: State, at: u64, footer: Vec<Vec<Span>>, width: u64, height: u64) -> Vec<Vec<Span>> {
+    let lines: Vec<Vec<Span>> = [title_line(state, state.outputs[at].is_default, width)]
+    let status = status_line(state)
+    if height >= 8 { lines.push([]) }
+    if height >= 5 {
+        let count = state.outputs.len()
+        lines.push([span(first_fit(["Output ${at + 1}/$count · ←/→", "${at + 1}/$count ←/→"], width), .Quiet)])
+    }
+    if height >= 3 {
+        let level = level_label(state.outputs[at])
+        let taken = macmix.cli.width(level) + 3
+        let name = if width > taken { fit_name(state.outputs[at].name, width - taken) } else { "" }
+        lines.push([span(if name.len() > 0 { "$name · $level" } else { level }, .Focus)])
+    }
+    if height >= 8 || (height >= 6 && status.len() > 0) { lines.push(status) }
+    if height >= 7 {
+        for line in footer { lines.push(placed(line, 0, width)) }
+    }
+    lines
+}
+
+/// Where the columns are on screen, for drawing and for the mouse.
+@derive(Copy)
+pub struct Layout {
+    visible: u64
+    start: u64
+    cells: u64
+    bar_rows: u64
+    /// The screen row of the columns' first line, and the column of their left edge.
+    top: u64
+    left: u64
+    /// A line above the columns says which outputs are shown.
+    windowed: bool
+}
+
+/// The column layout, or None when the terminal has no room for bars.
+pub fn layout(state: State, width: u64, height: u64) -> Option<Layout> {
+    let count = state.outputs.len()
+    let visible = visible_columns(count, width)
+    if state.help || count == 0 || visible == 0 { return .None }
+    let windowed = visible < count
+    let footer_rows = wrap(footer_items(state), width).len()
+    let chrome = 3 + footer_rows + if windowed { 1 } else { 0 }
+    if height < chrome + COLUMN_LABEL_ROWS + MIN_BAR_ROWS { return .None }
+    let cells = std.num.min(MAX_COLUMN, width / visible)
+    .Some(Layout {
+        visible,
+        start: window_start(state, visible),
+        cells,
+        bar_rows: std.num.min(MAX_BAR_ROWS, height - chrome - COLUMN_LABEL_ROWS),
+        top: if windowed { 3 } else { 2 },
+        left: (width - visible * cells) / 2,
+        windowed,
+    })
+}
+
+/// The whole screen as styled lines, never wider or taller than the
+/// terminal. Every output stays reachable at any size: columns that do not
+/// fit slide in as focus moves, and a short terminal shows the focused one.
+pub fn render_lines(state: State, width: u64, height: u64, plain: bool) -> Vec<Vec<Span>> {
+    if state.help { return clip(help_lines(state, height), width, height) }
+    let count = state.outputs.len()
+    let footer = wrap(footer_items(state), width)
+    if count == 0 {
+        let lines: Vec<Vec<Span>> = [[span("MacMix", .Title)], []]
+        let status = status_line(state)
+        lines.push(if status.len() > 0 { status } else { [span(if state.loaded { "No audio outputs found" } else { "Loading audio devices…" }, .Quiet)] })
+        lines.push([])
+        for line in footer { lines.push(placed(line, 0, width)) }
+        return clip(lines, width, height)
+    }
+    if visible_columns(count, width) == 0 {
+        return clip([[span("MacMix", .Title)], [span("Resize terminal — mixer needs $MIN_COLUMN columns", .Quiet)]], width, height)
+    }
+    let at = if focus_index(state) is .Some(i) { i } else { 0 }
+    let .Some(lay) = layout(state, width, height) else {
+        return clip(compact(state, at, footer, width, height), width, height)
+    }
+    let start = lay.start
+    let visible = lay.visible
+    // One column of several has its own line saying which; otherwise the
+    // focused output is spelled out here.
+    let default_shown = if default_index(state) is .Some(i) { i >= start && i < start + visible } else { false }
+    let lines: Vec<Vec<Span>> = [title_line(state, default_shown, width)]
+    lines.push(if visible == 1 && count > 1 { [] } else { summary(state, at, width) })
+    if visible == 1 && count > 1 {
+        lines.push([span(first_fit(["Output ${at + 1}/$count · ←/→ select", "Output ${at + 1}/$count · ←/→", "${at + 1}/$count ←/→"], width), .Quiet)])
+    } else if lay.windowed {
+        let range = "${start + 1}–${start + visible} of $count"
+        let before = if start > 0 { "‹ $start  ·  " } else { "" }
+        let after = if start + visible < count { "  ·  ${count - start - visible} ›" } else { "" }
+        let left = if start > 0 { "‹ " } else { "" }
+        let right = if start + visible < count { " ›" } else { "" }
+        lines.push([span(first_fit(["${before}Outputs $range$after", "${left}Outputs $range$right", "$left$range$right"], width), .Quiet)])
+    }
+    let columns: Vec<Vec<Span>> = []
+    for i in start..(start + visible) {
+        let uid = state.outputs[i].uid.clone()
+        let busy = (state.busy && state.flying_uid == uid) || has_request(state.queued, uid)
+        let part = column(state.outputs[i], i == at, busy, lay.cells, lay.bar_rows, plain)
+        if columns.len() == 0 {
+            columns = part
+        } else {
+            for row in 0..part.len() {
+                for piece in part[row] { columns[row].push(same(piece)) }
+            }
+        }
+    }
+    for line in columns { lines.push(placed(line, 0, width)) }
+    lines.push(status_line(state))
+    for line in footer { lines.push(placed(line, 0, width)) }
+    clip(lines, width, height)
+}
+
+/// The palette, for a dark or a light terminal. 0 means the terminal's own text colour.
+pub fn ink_colour(ink: Ink, light: bool) -> u32 {
+    match ink {
+        .Plain => 0,
+        .Title => if light { 0x0F766E } else { 0x8BD5D0 },
+        .Quiet => if light { 0x64748B } else { 0x94A3B8 },
+        .Default => if light { 0x15803D } else { 0x4ADE80 },
+        .Focus => if light { 0x0369A1 } else { 0x67E8F9 },
+        .Key => if light { 0x0369A1 } else { 0x67E8F9 },
+        .Frame => 0x64748B,
+        .Busy => if light { 0xB45309 } else { 0xFBBF24 },
+        .Green => if light { 0x15803D } else { 0x4ADE80 },
+        .Amber => if light { 0xB45309 } else { 0xFBBF24 },
+        .Red => if light { 0xB91C1C } else { 0xF87171 },
+        .Muted => if light { 0x7C3AED } else { 0xC084FC },
+        .MutedPartial => if light { 0xB491F5 } else { 0x774AB0 },
+        .Track => if light { 0xCBD5E1 } else { 0x334155 },
+        .Fixed => if light { 0x475569 } else { 0x94A3B8 },
+        .Error => if light { 0xB91C1C } else { 0xF87171 },
+        .Notice => if light { 0xB45309 } else { 0xFBBF24 },
+    }
+}
+
+priv fn ink_bold(ink: Ink) -> bool {
+    match ink {
+        .Plain => false,
+        .Quiet => false,
+        .Default => false,
+        .Frame => false,
+        .Green => false,
+        .MutedPartial => false,
+        .Track => false,
+        .Fixed => false,
+        .Notice => false,
+        _ => true,
+    }
+}
+
+pub fn ground_colour(ground: Ground, light: bool) -> u32 {
+    match ground {
+        .None => 0,
+        .Track => if light { 0xE2E8F0 } else { 0x1E293B },
+        .MutedTrack => if light { 0xEDE9FE } else { 0x2E1065 },
+    }
+}
+
+priv fn style_for(piece: Span, light: bool, mono: bool) -> tui.Style {
+    let style = tui.Style { bold: ink_bold(piece.ink) }
+    if mono { return style }
+    let colour = ink_colour(piece.ink, light)
+    if colour != 0 { style.foreground = tui.Color.hex(colour) }
+    if piece.ground != .None { style.background = tui.Color.hex(ground_colour(piece.ground, light)) }
+    style
+}
+
+pub fn draw(mut state: State, mut v: tui.View<Msg>) {
+    let width = v.width().to_u64()
+    let height = v.height().to_u64()
+    state.width = width
+    state.height = height
+    // Remember where the window is, so it does not jump back on the next key.
+    state.window = window_start(state, visible_columns(state.outputs.len(), width))
+    let mono = v.color_depth() is .Mono
+    let light = state.light
+    v.col(tui.Box {}) { mut v =>
+        for line in render_lines(state, width, height, mono) {
+            v.rich(.{}) { mut v =>
+                for piece in line { v.span(piece.text, style_for(piece, light, mono)) }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ input
+
+/// The level a bar row stands for: the top row is 100, the bottom row 0.
+pub fn percent_for_row(row: u64, rows: u64) -> u64 {
+    if rows <= 1 { return 100 }
+    let from_top = std.num.min(row, rows - 1)
+    ((rows - 1 - from_top) * 100 + (rows - 1) / 2) / (rows - 1)
+}
+
+/// The output under a screen cell, and the bar row if the cell is on its bar.
+@derive(Copy)
+pub struct Hit { index: u64, on_bar: bool, bar_row: u64, bar_rows: u64 }
+
+pub fn hit_test(state: State, col: u64, row: u64) -> Option<Hit> {
+    let .Some(lay) = layout(state, state.width, state.height) else { return .None }
+    if row < lay.top || row >= lay.top + COLUMN_LABEL_ROWS + lay.bar_rows { return .None }
+    if col < lay.left || col >= lay.left + lay.visible * lay.cells { return .None }
+    let bar_top = lay.top + 2
+    let on_bar = row >= bar_top && row < bar_top + lay.bar_rows
+    .Some(Hit {
+        index: lay.start + (col - lay.left) / lay.cells,
+        on_bar,
+        bar_row: if on_bar { row - bar_top } else { 0 },
+        bar_rows: lay.bar_rows,
+    })
+}
+
+/// The wheel changes the focused output. A click focuses the output under
+/// it; on the focused output's bar it sets the level, and a drag follows.
+/// A drag ends when focus leaves its output, so it never writes to another.
+pub fn mouse(mut state: State, kind: u8, button: u8, col: u64, row: u64) -> tui.Action {
+    // A release ends the drag whatever is on screen, or it would never end.
+    if kind == terminal.MOUSE_RELEASE {
+        state.dragging = false
+        return .None
+    }
+    if state.help { return .None }
+    if kind == terminal.MOUSE_SCROLL_UP { return act(mut state, .VolumeBy { delta: STEP }) }
+    if kind == terminal.MOUSE_SCROLL_DOWN { return act(mut state, .VolumeBy { delta: 0 - STEP }) }
+    if button != 0 { return .None }
+    if kind == terminal.MOUSE_PRESS {
+        state.dragging = false
+        let .Some(hit) = hit_test(state, col, row) else { return .None }
+        clear_status(mut state)
+        if state.outputs[hit.index].uid != state.focus {
+            state.focus = state.outputs[hit.index].uid.clone()
+            return .Redraw
+        }
+        if !hit.on_bar { return .None }
+        state.dragging = true
+        state.drag_uid = state.focus.clone()
+        return act(mut state, .VolumeTo { level: percent_for_row(hit.bar_row, hit.bar_rows).to_i64() })
+    }
+    if kind == terminal.MOUSE_DRAG && state.dragging {
+        if state.focus != state.drag_uid {
+            state.dragging = false
+            return .None
+        }
+        let .Some(lay) = layout(state, state.width, state.height) else { return .None }
+        let bar_top = lay.top + 2
+        let bar_row = if row < bar_top { 0 } else { row - bar_top }
+        return act(mut state, .VolumeTo { level: percent_for_row(bar_row, lay.bar_rows).to_i64() })
+    }
+    .None
+}
+
+priv fn pressed(ev: terminal.Event, code: u32, mods: u8) -> bool {
+    tui.matches_chord(tui.chord(code, mods), ev)
+}
+
+/// The key bindings. The README lists them.
+pub fn key_for(ev: terminal.Event) -> Option<Key> {
+    let shift = terminal.MOD_SHIFT
+    if pressed(ev, terminal.KEY_UP, shift) || pressed(ev, 'K', 0) || pressed(ev, 'K', shift) || pressed(ev, 'k', shift) { return .Some(.VolumeBy { delta: FINE_STEP }) }
+    if pressed(ev, terminal.KEY_DOWN, shift) || pressed(ev, 'J', 0) || pressed(ev, 'J', shift) || pressed(ev, 'j', shift) { return .Some(.VolumeBy { delta: 0 - FINE_STEP }) }
+    if pressed(ev, terminal.KEY_UP, 0) || pressed(ev, 'k', 0) || pressed(ev, '+', 0) || pressed(ev, '+', shift) || pressed(ev, '=', 0) { return .Some(.VolumeBy { delta: STEP }) }
+    if pressed(ev, terminal.KEY_DOWN, 0) || pressed(ev, 'j', 0) || pressed(ev, '-', 0) || pressed(ev, '_', 0) || pressed(ev, '_', shift) { return .Some(.VolumeBy { delta: 0 - STEP }) }
+    if pressed(ev, terminal.KEY_PAGE_UP, 0) { return .Some(.VolumeBy { delta: COARSE_STEP }) }
+    if pressed(ev, terminal.KEY_PAGE_DOWN, 0) { return .Some(.VolumeBy { delta: 0 - COARSE_STEP }) }
+    if pressed(ev, terminal.KEY_HOME, 0) { return .Some(.VolumeTo { level: 100 }) }
+    if pressed(ev, terminal.KEY_END, 0) { return .Some(.VolumeTo { level: 0 }) }
+    for digit in 0..10 {
+        let n = digit.to_u32()
+        if pressed(ev, 0x30 + n, 0) { return .Some(.VolumeTo { level: n.to_i64() * 10 }) }
+    }
+    if pressed(ev, terminal.KEY_LEFT, 0) || pressed(ev, 'h', 0) || pressed(ev, terminal.KEY_TAB, shift) { return .Some(.FocusPrevious) }
+    if pressed(ev, terminal.KEY_RIGHT, 0) || pressed(ev, 'l', 0) || pressed(ev, terminal.KEY_TAB, 0) { return .Some(.FocusNext) }
+    if pressed(ev, 'd', 0) { return .Some(.FocusDefault) }
+    if pressed(ev, terminal.KEY_ENTER, 0) { return .Some(.Switch) }
+    if pressed(ev, 'm', 0) || pressed(ev, ' ', 0) { return .Some(.Mute) }
+    if pressed(ev, 'r', 0) { return .Some(.Refresh) }
+    if pressed(ev, '?', 0) || pressed(ev, '?', shift) { return .Some(.Help) }
+    if pressed(ev, terminal.KEY_ESCAPE, 0) { return .Some(.Escape) }
+    if pressed(ev, 'q', 0) || pressed(ev, 'c', terminal.MOD_CTRL) { return .Some(.Quit) }
+    .None
+}
+
+priv fn on_event(mut state: State, ev: terminal.Event) -> tui.Action {
+    match ev {
+        .Mouse { kind, button, col, row, .. } => mouse(mut state, kind, button, col.to_u64(), row.to_u64()),
+        // The terminal answered the background query, or its scheme changed.
+        .Background { light, .. } => {
+            if state.light == light { return .None }
+            state.light = light
+            .Redraw
+        },
+        _ => if key_for(ev) is .Some(key) { act(mut state, key) } else { .None },
+    }
+}
+
+/// Hands the next call, if one is due, to the worker.
+priv fn send_next(mut state: State, jobs: std.sync.Channel<Job>) {
+    let .Some(job) = next_job(mut state) else { return }
+    let _ = jobs.send(move job)
+}
+
+pub fn run() -> u8 needs { macmix.audio.Backend, macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    // Without change notifications the mixer still works: the clock reads the
+    // device list more often, and the failure never reaches the status line.
+    let watch: Option<macmix.hal.Watch> = try { .Some(macmix.hal.watch_open()?) } catch { macmix.audio.Failed { .. } => .None }
+    let config = tui.RunConfig { title: "MacMix" }
+    let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    // Keep the terminal's own background and text colour, so a light terminal
+    // stays light under the light palette.
+    let theme = rt.theme()
+    theme.base = tui.Color {}
+    theme.text = tui.InkPen {}
+    rt.set_theme(theme)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(16)
+    defer std.sync.Channel.release(inbox)
+    let jobs = std.sync.Channel.new<Job>(4)
+    defer std.sync.Channel.release(jobs)
+    let change_waker = wake.waker()
+    let done_waker = wake.waker()
+    let tick_waker = wake.waker()
+    let stop = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(stop)
+
+    let state = new_state()
+    state.watched = watch is .Some(_)
+    request_load(mut state)
+    send_next(mut state, jobs)
+    let status = scope {
+        let listener = fork {
+            loop {
+                let .Some(open) = watch else { break }
+                let woke = try { macmix.hal.watch_wait(open)?; true } catch { macmix.audio.Failed { .. } => false }
+                if inbox.send(if woke { .Changed } else { .WatchEnded }) is .Err(_) { break }
+                let _ = change_waker.wake()
+                if !woke { break }
+            }
+        }
+        // The clock stops the moment the stop channel closes, so quitting never waits.
+        let ticker = fork {
+            loop {
+                if !(stop.recv_timeout(TICK_MS * 1000000) is .Err(.Timeout)) { break }
+                if inbox.send(.Tick) is .Err(_) { break }
+                let _ = tick_waker.wake()
+            }
+        }
+        // One backend call at a time, off the screen's task, so a slow device
+        // never freezes the keyboard.
+        let worker = fork {
+            let listening: Vec<macmix.hal.Listening> = []
+            loop {
+                let next: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+                let .Some(job) = next else { break }
+                // Listen to outputs that appeared before reading them, so no
+                // change falls between the two.
+                if watch is .Some(open) && job is .List { macmix.hal.watch_sync(mut listening, open) }
+                if inbox.send(run_job(job)) is .Err(_) { break }
+                let _ = done_waker.wake()
+            }
+        }
+        let status = tui.run(
+            mut rt, mut state, config, wake, inbox,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move msg => {
+                let dirty = match msg {
+                    .Changed => { changed(mut s); false },
+                    .Tick => tick(mut s),
+                    .WatchEnded => { s.watched = false; changed(mut s); false },
+                    .Finished { failure, devices } => { finish(mut s, failure, move devices); true },
+                }
+                send_next(mut s, jobs)
+                if dirty { .Redraw } else { .None }
+            } },
+            { mut s, ev, _ => {
+                let action = on_event(mut s, ev)
+                send_next(mut s, jobs)
+                action
+            } },
+        )
+        std.sync.Channel.close(stop)
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(inbox)
+        if watch is .Some(open) { macmix.hal.watch_poke(open) }
+        std.tasks.Task.join_ok(move listener)
+        std.tasks.Task.join_ok(move ticker)
+        std.tasks.Task.join_ok(move worker)
+        status
+    }
+    if status == 0 { 0 } else { 1 }
+}

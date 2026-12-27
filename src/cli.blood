@@ -1,0 +1,603 @@
+/// The one-shot commands. They depend only on the backend
+/// service: usage mistakes exit 2, backend failures 1.
+namespace macmix.cli
+
+priv const BAR_WIDTH: u64 = 20
+
+priv fn repeat(piece: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(piece) }
+    out
+}
+
+/// The terminal cells the text takes: a wide character such as 音 takes two.
+pub fn width(text: str) -> u64 {
+    std.text.str_width(text)
+}
+
+priv fn pad_left(text: str, cells: u64) -> str {
+    let have = width(text)
+    let out = if have < cells { repeat(" ", cells - have) } else { "" }
+    out.push(text)
+    out
+}
+
+/// Wraps text in one SGR code. The codes are the terminal's own 16 colours,
+/// so the output fits any theme, and nothing depends on colour alone: the bar
+/// keeps its ░ track and states are words.
+priv fn paint(colour: bool, code: str, text: str) -> str {
+    if !colour || text.len() == 0 { return text.clone() }
+    "\u{1b}[${code}m$text\u{1b}[0m"
+}
+
+priv const BOLD: str = "1"
+priv const DIM: str = "2"
+priv const RED_BOLD: str = "1;31"
+priv const GREEN: str = "32"
+priv const YELLOW: str = "33"
+priv const CYAN: str = "36"
+
+priv fn bar(percent: u64, muted: bool, colour: bool) -> str {
+    let cells = (percent * BAR_WIDTH + 50) / 100
+    // Any sound at all shows as sound.
+    let filled = if percent > 0 && cells == 0 { 1 } else { cells }
+    let out = paint(colour, if muted { DIM } else { CYAN }, repeat("█", filled))
+    out.push(paint(colour, DIM, repeat("░", BAR_WIDTH - filled)))
+    out
+}
+
+/// One output as "name  ██████░░░░  30%  muted", the name padded to name_width.
+pub fn device_line(device: macmix.audio.Device, name_width: u64, colour: bool) -> str {
+    let name = device.name.clone()
+    let have = width(device.name)
+    if have < name_width { name.push(repeat(" ", name_width - have)) }
+    let line = if device.is_default { paint(colour, BOLD, name) } else { name }
+    let .Some(percent) = device.volume else {
+        line.push("  ")
+        line.push(paint(colour, DIM, "fixed volume"))
+        return line
+    }
+    let muted = device.muted is .Some(on) && on
+    line.push("  ")
+    line.push(bar(percent, muted, colour))
+    line.push(" ")
+    line.push(pad_left("$percent%", 4))
+    if muted {
+        line.push("  ")
+        line.push(paint(colour, YELLOW, "muted"))
+    }
+    line
+}
+
+/// Every output with its number and a ● on the default.
+pub fn render_list(outputs: Vec<macmix.audio.Device>, colour: bool) -> str {
+    let name_width: u64 = 0
+    for device in outputs { name_width = std.num.max(name_width, width(device.name)) }
+    let index_width = width("${outputs.len()}")
+    let out = ""
+    for i in 0..outputs.len() {
+        let number = i + 1
+        out.push(paint(colour, DIM, pad_left("$number", index_width)))
+        out.push(" ")
+        out.push(if outputs[i].is_default { paint(colour, GREEN, "●") } else { " " })
+        out.push(" ")
+        out.push(device_line(outputs[i], name_width, colour))
+        out.push("\n")
+    }
+    out
+}
+
+/// A JSON string that is also safe inside HTML: <, > and & are escaped, as in
+/// every release so far.
+priv fn json_text(text: str) -> str {
+    let out = std.json.encode<str>(text)
+    out = std.text.replace(out, "<", "\\u003c")
+    out = std.text.replace(out, ">", "\\u003e")
+    out = std.text.replace(out, "&", "\\u0026")
+    out = std.text.replace(out, "\u{2028}", "\\u2028")
+    std.text.replace(out, "\u{2029}", "\\u2029")
+}
+
+/// One output as an indented JSON object. volume and muted are null when the
+/// output does not expose that control; index is the number from "list", and
+/// is left out (0) for a single output.
+pub fn device_json(index: u64, device: macmix.audio.Device, indent: str) -> str {
+    let out = "$indent{\n"
+    if index > 0 { out.push("$indent  \"index\": $index,\n") }
+    out.push("$indent  \"name\": ${json_text(device.name)},\n")
+    out.push("$indent  \"uid\": ${json_text(device.uid)},\n")
+    out.push("$indent  \"default\": ${device.is_default},\n")
+    out.push("$indent  \"volume\": ${if device.volume is .Some(percent) { "$percent" } else { "null" }},\n")
+    out.push("$indent  \"muted\": ${if device.muted is .Some(on) { "$on" } else { "null" }},\n")
+    out.push("$indent  \"channels\": ${device.channels}\n")
+    out.push("$indent}")
+    out
+}
+
+pub fn list_json(outputs: Vec<macmix.audio.Device>) -> str {
+    let items: Vec<str> = []
+    for i in 0..outputs.len() { items.push(device_json(i + 1, outputs[i], "  ")) }
+    "[\n${std.text.join(items, ",\n")}\n]\n"
+}
+
+/// How far "up" and "down" move the volume without an explicit step.
+priv const DEFAULT_STEP: i64 = 5
+
+/// A mistake in how macmix was called: it exits 2 and points at the help.
+pub struct Usage { pub message: str }
+
+/// A failure doing what was asked: it exits 1.
+pub struct Problem { pub message: str }
+
+priv struct Flags {
+    device: str
+    json: bool
+    /// Not typed: whether the output goes to a terminal that takes colour.
+    colour: bool
+    quiet: bool
+    names: bool
+    help: bool
+    version: bool
+    positional: Vec<str>
+}
+
+priv fn usage(message: str) fails { Usage } {
+    fail Usage { message: message.clone() }
+}
+
+priv fn problem(message: str) fails { Problem } {
+    fail Problem { message: message.clone() }
+}
+
+priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..args.len() { out.push(args[i].clone()) }
+    out
+}
+
+/// The whole number the text spells, with at most one % after it.
+priv fn whole_number(text: str) -> Option<i64> {
+    let digits = std.text.strip_suffix(text, "%") ?? text.clone()
+    try { .Some(std.num.parse_i64(digits)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+/// A signed number such as -10 is a volume change, not a flag.
+priv fn is_signed_number(arg: str) -> bool {
+    if !std.text.starts_with(arg, "-") && !std.text.starts_with(arg, "+") { return false }
+    let unsigned = arg[1..arg.len()].clone()
+    whole_number(unsigned) is .Some(_)
+}
+
+/// Flags may sit anywhere on the line: "macmix up 10 -d airpods" and
+/// "macmix -d airpods up 10" mean the same thing.
+priv fn parse_flags(args: Vec<str>, colour: bool) -> Flags fails { Usage } {
+    let flags = Flags { device: "", json: false, colour, quiet: false, names: false, help: false, version: false, positional: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--" {
+            for j in (i + 1)..args.len() { flags.positional.push(args[j].clone()) }
+            return flags
+        } else if arg == "-d" || arg == "--device" {
+            if i + 1 >= args.len() || args[i + 1].len() == 0 {
+                usage("$arg needs an output name, for example: $arg airpods")?
+            }
+            i += 1
+            flags.device = args[i].clone()
+        } else if std.text.starts_with(arg, "--device=") {
+            flags.device = arg[9..arg.len()].clone()
+            if flags.device.len() == 0 { usage("--device needs an output name")? }
+        } else if arg == "-j" || arg == "--json" {
+            flags.json = true
+        } else if arg == "-q" || arg == "--quiet" {
+            flags.quiet = true
+        } else if arg == "--names" {
+            flags.names = true
+        } else if arg == "-h" || arg == "--help" || arg == "-help" {
+            flags.help = true
+        } else if arg == "-v" || arg == "--version" || arg == "-version" {
+            flags.version = true
+        } else if is_signed_number(arg) {
+            flags.positional.push(arg)
+        } else if std.text.starts_with(arg, "-") && arg != "-" {
+            usage("unknown flag \"$arg\"")?
+        } else {
+            flags.positional.push(arg)
+        }
+        i += 1
+    }
+    flags
+}
+
+/// The live outputs in the mixer's order, so the numbers "macmix list" prints
+/// match its columns.
+priv fn outputs() -> Vec<macmix.audio.Device> needs { macmix.audio.Backend } fails { Problem } {
+    let devices = try { macmix.audio.Backend.list()? } catch {
+        macmix.audio.Failed { message } => fail Problem { message: "could not read audio outputs: $message" }
+    }
+    let found = macmix.audio.outputs(move devices)
+    if found.len() == 0 { problem("no audio outputs found")? }
+    found
+}
+
+/// Folds case and the typographic apostrophe macOS puts in names such as
+/// "Zoran’s AirPods", so a typed ' still matches.
+priv fn normalize(text: str) -> str {
+    std.text.lower(std.text.replace(text, "’", "'"))
+}
+
+/// Resolves what a person typed to one output: the number from "macmix list",
+/// the exact UID or name, or words that all appear in exactly one name. Two
+/// outputs can share a name, so a name that fits several is an error, never a
+/// guess.
+pub fn find_output(found: Vec<macmix.audio.Device>, typed: str) -> u64 fails { Usage } {
+    let query = std.text.trim(typed)
+    if query.len() == 0 { usage("which output? Run 'macmix list' to see them")? }
+    let typed_number: Option<i64> = try { .Some(std.num.parse_i64(query)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    if typed_number is .Some(number) {
+        if number >= 1 && number <= found.len().to_i64() { return number.to_u64() - 1 }
+        usage("there is no output $number. Pick 1 to ${found.len()} from 'macmix list'")?
+    }
+    for i in 0..found.len() {
+        if found[i].uid == query { return i }
+    }
+    let named: Vec<str> = []
+    let first_named: u64 = 0
+    for i in 0..found.len() {
+        if std.text.eq_fold(found[i].name, query) {
+            if named.len() == 0 { first_named = i }
+            named.push("${i + 1}")
+        }
+    }
+    if named.len() == 1 { return first_named }
+    if named.len() > 1 {
+        let last = named.len() - 1
+        let before: Vec<str> = []
+        for i in 0..last { before.push(named[i].clone()) }
+        let quantifier = if named.len() > 2 { "all" } else { "both" }
+        usage("outputs ${std.text.join(before, ", ")} and ${named[last]} are $quantifier named \"$query\". Use the number from 'macmix list'")?
+    }
+
+    let words = std.text.split_whitespace(normalize(query))
+    let matches: Vec<str> = []
+    let first_match: u64 = 0
+    for i in 0..found.len() {
+        let name = normalize(found[i].name)
+        let all = true
+        for word in words {
+            if !std.text.contains(name, word) { all = false }
+        }
+        if all {
+            if matches.len() == 0 { first_match = i }
+            matches.push(found[i].name.clone())
+        }
+    }
+    if matches.len() == 0 { usage("no output matches \"$query\". Run 'macmix list' to see them")? }
+    if matches.len() > 1 {
+        usage("\"$query\" matches ${std.text.join(matches, ", ")}. Be more specific, or use the number from 'macmix list'")?
+    }
+    first_match
+}
+
+/// The output a command acts on: the --device match, or else the default.
+priv fn target(found: Vec<macmix.audio.Device>, flags: Flags) -> u64 fails { Usage, Problem } {
+    if flags.device.len() > 0 { return find_output(found, flags.device)? }
+    for i in 0..found.len() {
+        if found[i].is_default { return i }
+    }
+    problem("no default output is set. Pick one with 'macmix use <output>'")?
+    0
+}
+
+/// The state of one output after a command.
+priv fn report(flags: Flags, device: macmix.audio.Device) -> str {
+    let line = if flags.json { device_json(0, device, "") } else { device_line(device, 0, flags.colour) }
+    line.push("\n")
+    line
+}
+
+priv fn no_args(name: str, args: Vec<str>) fails { Usage } {
+    if args.len() > 0 { usage("$name takes no arguments, got \"${std.text.join(args, " ")}\"")? }
+}
+
+priv fn parse_percent(text: str) -> i64 fails { Usage } {
+    if whole_number(std.text.trim(text)) is .Some(n) && n >= 0 && n <= 100 { return n }
+    usage("\"$text\" is not a volume. Use a number from 0 to 100")?
+    0
+}
+
+@derive(Copy)
+priv enum Change { To { level: i64 }, By { delta: i64 } }
+
+/// Sets the target output's volume. Turning it up also unmutes, like the
+/// volume keys on a Mac keyboard, and does so at 100% too, where the level
+/// itself cannot rise.
+priv fn change_volume(flags: Flags, change: Change) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    let found = outputs()?
+    let at = target(found, flags)?
+    let name = found[at].name.clone()
+    let uid = found[at].uid.clone()
+    let .Some(now) = found[at].volume else {
+        problem("$name has a fixed volume. Change it on the device itself")?
+        return ""
+    }
+    let current = now.to_i64()
+    let wanted = match change {
+        .To { level } => level,
+        .By { delta } => current + delta,
+    }
+    let level: u64 = if wanted < 0 { 0 } else if wanted > 100 { 100 } else { wanted.to_u64() }
+    try { macmix.audio.Backend.set_volume(uid, level)? } catch {
+        macmix.audio.Failed { message } => fail Problem { message: "could not set the volume of $name: $message" }
+    }
+    found[at].volume = .Some(level)
+    if found[at].muted is .Some(on) && on && wanted > current {
+        try { macmix.audio.Backend.set_mute(uid, false)? } catch {
+            macmix.audio.Failed { message } => fail Problem { message: "could not unmute $name: $message" }
+        }
+        found[at].muted = .Some(false)
+    }
+    report(flags, found[at])
+}
+
+priv fn step(flags: Flags, args: Vec<str>, sign: i64) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    if args.len() > 1 { usage("expected one step, got \"${std.text.join(args, " ")}\"")? }
+    let amount = if args.len() == 1 {
+        parse_percent(if std.text.starts_with(args[0], "+") { args[0][1..args[0].len()].clone() } else { args[0].clone() })?
+    } else {
+        DEFAULT_STEP
+    }
+    change_volume(flags, .By { delta: sign * amount })?
+}
+
+/// Every spelling of a volume change: bare prints the level for scripts,
+/// "40" sets it, "+10" and "-10" move it, and "up", "down" and "max" are words
+/// for the same.
+priv fn volume(flags: Flags, args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    if args.len() == 0 {
+        let found = outputs()?
+        let at = target(found, flags)?
+        if flags.json { return report(flags, found[at]) }
+        let .Some(percent) = found[at].volume else {
+            problem("${found[at].name} has a fixed volume. Change it on the device itself")?
+            return ""
+        }
+        return "$percent\n"
+    }
+    let word = std.text.lower(args[0])
+    if word == "up" || word == "louder" { return step(flags, rest(args, 1), 1)? }
+    if word == "down" || word == "quieter" { return step(flags, rest(args, 1), -1)? }
+    if word == "max" || word == "full" {
+        no_args("volume max", rest(args, 1))?
+        return change_volume(flags, .To { level: 100 })?
+    }
+    if args.len() > 1 { usage("volume takes one level, got \"${std.text.join(args, " ")}\"")? }
+    let arg = args[0].clone()
+    if std.text.starts_with(arg, "+") { return change_volume(flags, .By { delta: parse_percent(arg[1..arg.len()])? })? }
+    if std.text.starts_with(arg, "-") { return change_volume(flags, .By { delta: 0 - parse_percent(arg[1..arg.len()])? })? }
+    change_volume(flags, .To { level: parse_percent(arg)? })?
+}
+
+@derive(Copy)
+priv enum Mute { On, Off, Toggle }
+
+/// Writes the wanted state, never a toggle, so "macmix mute" leaves the output
+/// muted even if its state changed after it was read. It writes even when the
+/// state it read already matches: an output can have only some of its channels
+/// muted, which that one state cannot show.
+priv fn set_mute(flags: Flags, name: str, args: Vec<str>, change: Mute) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    no_args(name, args)?
+    let found = outputs()?
+    let at = target(found, flags)?
+    let device_name = found[at].name.clone()
+    let .Some(muted) = found[at].muted else {
+        problem("$device_name cannot be muted from software")?
+        return ""
+    }
+    let want = match change {
+        .On => true,
+        .Off => false,
+        .Toggle => !muted,
+    }
+    try { macmix.audio.Backend.set_mute(found[at].uid, want)? } catch {
+        macmix.audio.Failed { message } => fail Problem { message: "could not $name $device_name: $message" }
+    }
+    found[at].muted = .Some(want)
+    report(flags, found[at])
+}
+
+priv fn use_output(flags: Flags, args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    let query = if args.len() > 0 { std.text.join(args, " ") } else { flags.device.clone() }
+    if query.len() == 0 { usage("which output? For example: macmix use airpods. Run 'macmix list' to see them")? }
+    let found = outputs()?
+    let at = find_output(found, query)?
+    if !found[at].is_default {
+        try { macmix.audio.Backend.set_default_output(found[at].uid)? } catch {
+            macmix.audio.Failed { message } => fail Problem { message: "could not switch to ${found[at].name}: $message" }
+        }
+        found[at].is_default = true
+    }
+    report(flags, found[at])
+}
+
+priv fn status(flags: Flags, args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    no_args("status", args)?
+    let found = outputs()?
+    report(flags, found[target(found, flags)?])
+}
+
+priv fn list(flags: Flags, args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    no_args("list", args)?
+    let found = outputs()?
+    if !flags.names { return if flags.json { list_json(found) } else { render_list(found, flags.colour) } }
+    let out = ""
+    for device in found {
+        out.push(device.name)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn help(colour: bool) -> str {
+    "${paint(colour, BOLD, "MacMix")} — a terminal audio mixer for macOS
+
+${paint(colour, BOLD, "Usage")}
+  macmix                   open the mixer
+  macmix <command>         run one command and exit
+
+${paint(colour, BOLD, "Volume")}
+  up [step]                turn it up, 5% by default
+  down [step]              turn it down
+  volume                   print the volume, 0 to 100
+  volume 40                set it to 40%
+  volume +10, volume -10   change it by 10%
+  mute, unmute, toggle     mute, unmute, or flip mute
+
+${paint(colour, BOLD, "Outputs")}
+  status                   show the output you are listening to
+  list                     list every output; ● marks the default
+  use <output>             switch to another output
+  list --names             print only the names, one per line
+
+${paint(colour, BOLD, "Flags")}
+  -d, --device <output>    act on another output, not the default
+  -j, --json               print JSON for scripts
+  -q, --quiet              print nothing when it works
+  -h, --help               show this help
+  -v, --version            print the version
+
+${paint(colour, BOLD, "Outputs by name")}
+  Name an output by its number from 'list', or by any part of its name:
+  \"macmix use airpods\" or \"macmix use 2\".
+
+${paint(colour, BOLD, "Examples")}
+  macmix up                         ${paint(colour, DIM, "# louder by 5%")}
+  macmix volume 30 -d tv            ${paint(colour, DIM, "# set the TV to 30% without switching to it")}
+  macmix use airpods                ${paint(colour, DIM, "# play through your AirPods")}
+  macmix completion fish | source   ${paint(colour, DIM, "# tab completion; also bash and zsh")}
+"
+}
+
+/// Prints a tab-completion script. Output names complete live from
+/// "macmix list --names", so a newly paired device shows up straight away.
+priv fn completion(args: Vec<str>) -> str fails { Usage } {
+    if args.len() != 1 { usage("which shell? Use: macmix completion bash, zsh, or fish")? }
+    let shell = std.text.lower(args[0])
+    if shell == "bash" { return BASH_COMPLETION.clone() }
+    if shell == "zsh" { return ZSH_COMPLETION.clone() }
+    if shell == "fish" { return FISH_COMPLETION.clone() }
+    usage("no completion for \"${args[0]}\". Use bash, zsh, or fish")?
+    ""
+}
+
+priv fn chars(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in text.chars() { out.push(c) }
+    out
+}
+
+priv fn edit_distance(from: str, to: str) -> u64 {
+    let a = chars(from)
+    let b = chars(to)
+    let previous: Vec<u64> = []
+    for j in 0..(b.len() + 1) { previous.push(j) }
+    for i in 1..(a.len() + 1) {
+        let current: Vec<u64> = [i]
+        for j in 1..(b.len() + 1) {
+            let cost: u64 = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            current.push(std.num.min(std.num.min(previous[j] + 1, current[j - 1] + 1), previous[j - 1] + cost))
+        }
+        previous = current
+    }
+    previous[b.len()]
+}
+
+/// Every name a command answers to, each followed by the name to suggest.
+priv const COMMANDS: str = "status=status st=status list=list ls=list outputs=list volume=volume vol=volume up=up louder=up down=down quieter=down mute=mute unmute=unmute toggle=toggle use=use switch=use completion=completion help=help version=version"
+
+/// The command closest to a typo, or "".
+priv fn suggest_command(name: str) -> str {
+    let best = ""
+    let best_distance: u64 = 3
+    for entry in std.text.split_whitespace(COMMANDS) {
+        let pair = std.text.split(entry, "=")
+        let distance = edit_distance(name, pair[0])
+        if distance < best_distance {
+            best = pair[1].clone()
+            best_distance = distance
+        }
+    }
+    best
+}
+
+/// Runs one command and returns what it prints. colour says the text goes to
+/// a terminal that takes it; JSON and names never carry any.
+pub fn execute_for(args: Vec<str>, colour: bool) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
+    let flags = parse_flags(args, colour)?
+    if flags.help { return help(colour) }
+    if flags.version { return quiet(flags, "macmix $VERSION\n") }
+    // "macmix -d airpods" with no command.
+    if flags.positional.len() == 0 { return quiet(flags, status(flags, [])?) }
+
+    let name = std.text.lower(flags.positional[0])
+    let given = rest(flags.positional, 1)
+    let text = if name == "status" || name == "st" {
+        status(flags, given)?
+    } else if name == "list" || name == "ls" || name == "outputs" {
+        list(flags, given)?
+    } else if name == "volume" || name == "vol" {
+        volume(flags, given)?
+    } else if name == "up" || name == "louder" {
+        step(flags, given, 1)?
+    } else if name == "down" || name == "quieter" {
+        step(flags, given, -1)?
+    } else if name == "mute" {
+        set_mute(flags, "mute", given, .On)?
+    } else if name == "unmute" {
+        set_mute(flags, "unmute", given, .Off)?
+    } else if name == "toggle" {
+        set_mute(flags, "toggle", given, .Toggle)?
+    } else if name == "use" || name == "switch" {
+        use_output(flags, given)?
+    } else if name == "completion" {
+        completion(given)?
+    } else if name == "help" {
+        help(colour)
+    } else if name == "version" {
+        "macmix $VERSION\n"
+    } else {
+        let suggestion = suggest_command(name)
+        if suggestion.len() > 0 { usage("unknown command \"$name\". Did you mean \"$suggestion\"?")? }
+        usage("unknown command \"$name\"")?
+        ""
+    }
+    quiet(flags, text)
+}
+
+/// Errors still print under --quiet: they go to stderr.
+priv fn quiet(flags: Flags, text: str) -> str {
+    if flags.quiet { "" } else { text.clone() }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { macmix.audio.Backend, std.sys.Stdio, std.sys.Env, std.os.Libc } {
+    let loud = std.sys.ColorMode.Auto.is_enabled(2)
+    let mark = paint(loud, RED_BOLD, "✗")
+    let text = try { execute_for(args, std.sys.ColorMode.Auto.is_enabled(1))? } catch {
+        Usage { message } => {
+            std.sys.Stdio.eprintln("$mark $message")
+            std.sys.Stdio.eprintln("  ${paint(loud, DIM, "Run 'macmix help' to see every command.")}")
+            return 2
+        },
+        Problem { message } => {
+            std.sys.Stdio.eprintln("$mark $message")
+            return 1
+        },
+    }
+    try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}

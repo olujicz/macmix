@@ -1,0 +1,440 @@
+/// Core Audio and Core Foundation, called directly: there is no C shim.
+namespace macmix.hal
+
+@derive(Copy)
+@repr(C)
+pub struct Address { selector: u32, scope: u32, element: u32 }
+
+@target(os: "macos")
+/// Shareable: the mixer writes from a worker task. The AudioObject property
+/// calls may be made from any thread, and each CFString here is used by the
+/// one call that made it.
+pub shareable extern service Sys {
+    fn has(object: u32, address: Address) -> bool = "AudioObjectHasProperty"
+    fn settable(object: u32, address: Address, mut out: u8) -> i32 = "AudioObjectIsPropertySettable"
+    fn size(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32) -> i32 = "AudioObjectGetPropertyDataSize"
+    fn data(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32, @ptr mut out: [u8]) -> i32 = "AudioObjectGetPropertyData"
+    fn data_u32(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32, mut out: u32) -> i32 = "AudioObjectGetPropertyData"
+    fn data_f32(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32, mut out: f32) -> i32 = "AudioObjectGetPropertyData"
+    fn data_ref(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32, mut out: u64) -> i32 = "AudioObjectGetPropertyData"
+    fn set_u32(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, size: u32, mut value: u32) -> i32 = "AudioObjectSetPropertyData"
+    fn set_f32(object: u32, address: Address, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, size: u32, mut value: f32) -> i32 = "AudioObjectSetPropertyData"
+    fn cf_length(s: u64) -> i64 = "CFStringGetLength"
+    fn cf_max_size(length: i64, encoding: u32) -> i64 = "CFStringGetMaximumSizeForEncoding"
+    fn cf_cstring(s: u64, @ptr mut out: [u8], size: i64, encoding: u32) -> bool = "CFStringGetCString"
+    fn cf_release(s: u64) = "CFRelease"
+}
+
+priv const SYSTEM: u32 = 1
+priv const MAIN: u32 = 0
+priv const GLOBAL: u32 = 0x676C6F62
+priv const OUTPUT: u32 = 0x6F757470
+priv const DEVICES: u32 = 0x64657623
+priv const DEFAULT_OUTPUT: u32 = 0x644F7574
+priv const STREAM_CONFIGURATION: u32 = 0x736C6179
+priv const IS_ALIVE: u32 = 0x6C69766E
+priv const VOLUME_SCALAR: u32 = 0x766F6C6D
+priv const MUTE: u32 = 0x6D757465
+priv const DEVICE_UID: u32 = 0x75696420
+priv const NAME: u32 = 0x6C6E616D
+priv const UTF8: u32 = 0x08000100
+priv const BAD_SIZE: i32 = 561211770
+/// More channels than this is a corrupt answer, not a device.
+priv const MAX_CHANNELS: u64 = 0x7FFFFFFF
+
+priv fn check(operation: str, status: i32) fails { macmix.audio.Failed } {
+    if status != 0 { fail macmix.audio.Failed { message: "$operation failed with OSStatus $status" } }
+}
+
+/// A message can quote a UID, which a device supplies, so it is cleaned like a name.
+priv fn refuse(message: str) fails { macmix.audio.Failed } {
+    fail macmix.audio.Failed { message: macmix.audio.printable_name(message) }
+}
+
+priv fn u32_at(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+priv fn writable(object: u32, address: Address) -> bool needs { Sys } {
+    if !Sys.has(object, address) { return false }
+    let settable: u8 = 0
+    Sys.settable(object, address, mut settable) == 0 && settable != 0
+}
+
+priv fn device_ids() -> Vec<u32> needs { Sys } fails { macmix.audio.Failed } {
+    let address = Address { selector: DEVICES, scope: GLOBAL, element: MAIN }
+    let capacity: u32 = 0
+    check("reading the device list size", Sys.size(SYSTEM, address, 0, .None, mut capacity))?
+    let ids: Vec<u32> = []
+    if capacity == 0 { return ids }
+    let raw = Vec.filled<u8>(capacity.to_u64(), 0)
+    let returned = capacity
+    check("reading the device list", Sys.data(SYSTEM, address, 0, .None, mut returned, mut raw))?
+    // Devices can go away between the two calls, so the size that came back counts.
+    if returned > capacity || returned % 4 != 0 { check("reading the device list", BAD_SIZE)? }
+    for i in 0..(returned.to_u64() / 4) { ids.push(u32_at(raw, i * 4)) }
+    ids
+}
+
+priv fn default_output() -> u32 needs { Sys } fails { macmix.audio.Failed } {
+    let address = Address { selector: DEFAULT_OUTPUT, scope: GLOBAL, element: MAIN }
+    let device: u32 = 0
+    let size: u32 = 4
+    check("reading the default output", Sys.data_u32(SYSTEM, address, 0, .None, mut size, mut device))?
+    device
+}
+
+priv fn read_string(object: u32, selector: u32, operation: str) -> str needs { Sys } fails { macmix.audio.Failed } {
+    let address = Address { selector, scope: GLOBAL, element: MAIN }
+    let string: u64 = 0
+    let size: u32 = 8
+    check(operation, Sys.data_ref(object, address, 0, .None, mut size, mut string))?
+    if string == 0 { check(operation, BAD_SIZE)? }
+    defer Sys.cf_release(string)
+    let maximum = Sys.cf_max_size(Sys.cf_length(string), UTF8) + 1
+    let buffer = Vec.filled<u8>(maximum.to_u64(), 0)
+    if !Sys.cf_cstring(string, mut buffer, maximum, UTF8) { check(operation, BAD_SIZE)? }
+    let end: u64 = 0
+    while end < buffer.len() && buffer[end] != 0 { end += 1 }
+    try { std.text.from_utf8_slice(buffer[0..end])? } catch {
+        std.Malformed { .. } => fail macmix.audio.Failed { message: "$operation returned text that is not UTF-8" }
+    }
+}
+
+priv fn output_channels(device: u32) -> u64 needs { Sys } fails { macmix.audio.Failed } {
+    let address = Address { selector: STREAM_CONFIGURATION, scope: OUTPUT, element: MAIN }
+    let size: u32 = 0
+    check("reading the stream layout size", Sys.size(device, address, 0, .None, mut size))?
+    if size < 4 { return 0 }
+    let raw = Vec.filled<u8>(size.to_u64(), 0)
+    check("reading the stream layout", Sys.data(device, address, 0, .None, mut size, mut raw))?
+    // AudioBufferList: a UInt32 count, padding to 8, then 16-byte AudioBuffers
+    // that each start with their channel count.
+    let buffers = u32_at(raw, 0).to_u64()
+    if buffers == 0 { return 0 }
+    if size < 8 || buffers > (size.to_u64() - 8) / 16 { check("reading the stream layout", BAD_SIZE)? }
+    let channels: u64 = 0
+    for i in 0..buffers { channels += u32_at(raw, 8 + i * 16).to_u64() }
+    if channels > MAX_CHANNELS { check("reading the stream layout", BAD_SIZE)? }
+    channels
+}
+
+priv fn is_alive(device: u32) -> bool needs { Sys } fails { macmix.audio.Failed } {
+    let address = Address { selector: IS_ALIVE, scope: GLOBAL, element: MAIN }
+    if !Sys.has(device, address) { return true }
+    let value: u32 = 0
+    let size: u32 = 4
+    check("reading whether the device is alive", Sys.data_u32(device, address, 0, .None, mut size, mut value))?
+    value != 0
+}
+
+/// A 0 to 1 level as a whole percentage. A driver can report a level outside
+/// that range, or no number at all.
+pub fn percent_of(scalar: f32) -> u64 {
+    if !(scalar > 0.0) { return 0 }
+    if scalar >= 1.0 { return 100 }
+    (scalar * 100.0 + 0.5).to_u64()
+}
+
+/// The main volume or, when only the channels can be changed, the loudest channel.
+priv fn volume(device: u32, channels: u64) -> Option<u64> needs { Sys } fails { macmix.audio.Failed } {
+    let main = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: MAIN }
+    let main_writable = writable(device, main)
+    let first: u32 = if main_writable { MAIN } else { 1 }
+    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
+    let loudest: Option<f32> = .None
+    let element = first
+    while element <= last {
+        let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element }
+        if writable(device, address) {
+            let scalar: f32 = 0.0
+            let size: u32 = 4
+            check("reading the volume", Sys.data_f32(device, address, 0, .None, mut size, mut scalar))?
+            if loudest is .Some(seen) { if scalar > seen { loudest = .Some(scalar) } } else { loudest = .Some(scalar) }
+        }
+        element += 1
+    }
+    if loudest is .Some(scalar) {
+        .Some(percent_of(scalar))
+    } else {
+        .None
+    }
+}
+
+/// Muted only when every writable mute control is on.
+priv fn muted(device: u32, channels: u64) -> Option<bool> needs { Sys } fails { macmix.audio.Failed } {
+    let main = Address { selector: MUTE, scope: OUTPUT, element: MAIN }
+    let main_writable = writable(device, main)
+    let first: u32 = if main_writable { MAIN } else { 1 }
+    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
+    let controls: u64 = 0
+    let on: u64 = 0
+    let element = first
+    while element <= last {
+        let address = Address { selector: MUTE, scope: OUTPUT, element }
+        if writable(device, address) {
+            let value: u32 = 0
+            let size: u32 = 4
+            check("reading the mute state", Sys.data_u32(device, address, 0, .None, mut size, mut value))?
+            controls += 1
+            if value != 0 { on += 1 }
+        }
+        element += 1
+    }
+    if controls == 0 { .None } else { .Some(on == controls) }
+}
+
+/// Every live output. One device that stops answering, as it does while it is
+/// being unplugged, never hides the others: without a UID it is left out, and
+/// a control that cannot be read counts as missing.
+pub fn list() -> Vec<macmix.audio.Device> needs { Sys } fails { macmix.audio.Failed } {
+    let ids = device_ids()?
+    let default = default_output()?
+    let devices: Vec<macmix.audio.Device> = []
+    for id in ids {
+        if !(is_alive(id) ?? false) { continue }
+        let channels = output_channels(id) ?? 0
+        if channels == 0 { continue }
+        let uid = read_string(id, DEVICE_UID, "reading the device UID") ?? ""
+        if uid.len() == 0 { continue }
+        let name = read_string(id, NAME, "reading the device name") ?? ""
+        devices.push(macmix.audio.Device {
+            uid,
+            name: if name.len() > 0 { name } else { "Unknown output" },
+            is_default: id == default,
+            alive: true,
+            channels,
+            volume: volume(id, channels) ?? .None,
+            muted: muted(id, channels) ?? .None,
+        })
+    }
+    devices
+}
+
+/// The live output with this UID. A device that stops answering while it is
+/// being unplugged cannot be the one asked for, so it is skipped.
+priv fn find_device(uid: str) -> u32 needs { Sys } fails { macmix.audio.Failed } {
+    if uid.len() == 0 { refuse("no output was named")? }
+    for id in device_ids()? {
+        let candidate = read_string(id, DEVICE_UID, "reading the device UID") ?? ""
+        if candidate == uid {
+            if !is_alive(id)? || output_channels(id)? < 1 { refuse("output device '$uid' is unavailable")? }
+            return id
+        }
+    }
+    refuse("output device '$uid' was not found")?
+    0
+}
+
+pub fn set_default_output(uid: str) needs { Sys } fails { macmix.audio.Failed } {
+    let device = find_device(uid)?
+    let address = Address { selector: DEFAULT_OUTPUT, scope: GLOBAL, element: MAIN }
+    if !writable(SYSTEM, address) { refuse("default output property is not writable")? }
+    check("setting the default output", Sys.set_u32(SYSTEM, address, 0, .None, 4, mut device))?
+}
+
+/// Scales one channel so the loudest lands on target and the balance between
+/// channels is kept. With every channel silent there is no balance to keep.
+pub fn balanced_level(current: f32, loudest: f32, target: f32) -> f32 {
+    if loudest <= 0.0 { return target }
+    let level = current / loudest * target
+    if level < 0.0 { 0.0 } else if level > 1.0 { 1.0 } else { level }
+}
+
+pub fn set_volume(uid: str, percent: u64) needs { Sys } fails { macmix.audio.Failed } {
+    if percent > 100 { refuse("volume must be an integer from 0 to 100")? }
+    let device = find_device(uid)?
+    let channels = output_channels(device)?
+    let main_writable = writable(device, Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: MAIN })
+    let first: u32 = if main_writable { MAIN } else { 1 }
+    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
+    let target: f32 = percent.to_f32() / 100.0
+
+    // A main volume has no balance to keep, so it is not read first: its level
+    // stays 0, which balanced_level turns into the target.
+    let elements: Vec<u32> = []
+    let levels: Vec<f32> = []
+    let loudest: f32 = 0.0
+    let element = first
+    while element <= last {
+        let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element }
+        if writable(device, address) {
+            let level: f32 = 0.0
+            if element != MAIN {
+                let size: u32 = 4
+                check("reading the volume", Sys.data_f32(device, address, 0, .None, mut size, mut level))?
+            }
+            elements.push(element)
+            levels.push(level)
+            if level > loudest { loudest = level }
+        }
+        element += 1
+    }
+    if elements.len() == 0 { refuse("device '$uid' does not expose writable software volume")? }
+    for i in 0..elements.len() {
+        let level = balanced_level(levels[i], loudest, target)
+        let address = Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: elements[i] }
+        check("setting the volume", Sys.set_f32(device, address, 0, .None, 4, mut level))?
+    }
+}
+
+/// Writes the main mute when it is settable, and otherwise every settable channel.
+pub fn set_mute(uid: str, muted: bool) needs { Sys } fails { macmix.audio.Failed } {
+    let device = find_device(uid)?
+    let channels = output_channels(device)?
+    let main_writable = writable(device, Address { selector: MUTE, scope: OUTPUT, element: MAIN })
+    let first: u32 = if main_writable { MAIN } else { 1 }
+    let last: u32 = if main_writable { MAIN } else { channels.to_u32() }
+    let written: u64 = 0
+    let element = first
+    while element <= last {
+        let address = Address { selector: MUTE, scope: OUTPUT, element }
+        if writable(device, address) {
+            let value: u32 = if muted { 1 } else { 0 }
+            check("setting mute", Sys.set_u32(device, address, 0, .None, 4, mut value))?
+            written += 1
+        }
+        element += 1
+    }
+    if written == 0 { refuse("device '$uid' does not expose writable mute")? }
+}
+
+/// Change notifications. Core Audio calls the listener on one of its own
+/// threads, so the listener only puts a byte on a non-blocking pipe; the
+/// program reads the other end.
+@target(os: "macos")
+pub shareable extern service WatchSys {
+    fn pipe(@ptr mut fds: [i32]) -> i32 = "pipe"
+    fn add_listener(object: u32, address: Address, listener: std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>, client: u64) -> i32 = "AudioObjectAddPropertyListener"
+    fn remove_listener(object: u32, address: Address, listener: std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>, client: u64) -> i32 = "AudioObjectRemovePropertyListener"
+    @c_symbol("macmix_audio_changed")
+    fn listener() -> std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>
+}
+
+/// Runs on a Core Audio thread: it never blocks, allocates or takes a lock.
+@target(os: "macos")
+@c_fn("macmix_audio_changed")
+priv fn audio_changed(_object: u32, _count: u32, _addresses: u64, client: u64) -> i32 {
+    provide { std.os.Libc } { signal(client.to_i64().to_i32()) }
+    0
+}
+
+/// One byte on the pipe; dropped when the pipe is full.
+priv fn signal(fd: i32) needs { std.os.Libc } {
+    let one: [u8; 1] = [1u8]
+    let _ = try { std.os.Libc.write(fd, one)? } catch { std.os.Errno { .. } => 0i64 }
+}
+
+@derive(Copy)
+pub struct Watch { read: i32, write: i32 }
+
+priv fn listen(object: u32, selector: u32, scope: u32, element: u32, watch: Watch) needs { WatchSys } fails { macmix.audio.Failed } {
+    let address = Address { selector, scope, element }
+    check("subscribing to audio changes", WatchSys.add_listener(object, address, WatchSys.listener(), watch.write.to_i64().to_u64()))?
+}
+
+/// One output whose changes are reported, and the controls listened to.
+pub struct Listening { id: u32, addresses: Vec<Address> }
+
+priv fn unlisten(output: Listening, watch: Watch) needs { WatchSys } {
+    // An output that was unplugged took its listeners with it, so a failure means nothing.
+    for address in output.addresses {
+        let _ = WatchSys.remove_listener(output.id, address, WatchSys.listener(), watch.write.to_i64().to_u64())
+    }
+}
+
+/// Listens to one output: whether it is alive, and the volume and mute of the
+/// main control and of every channel. All of them, or none.
+priv fn listen_to(id: u32, channels: u64, watch: Watch) -> Option<Listening> needs { Sys, WatchSys } {
+    let wanted: Vec<Address> = [Address { selector: IS_ALIVE, scope: GLOBAL, element: MAIN }]
+    for element in 0..(channels + 1) {
+        wanted.push(Address { selector: VOLUME_SCALAR, scope: OUTPUT, element: element.to_u32() })
+        wanted.push(Address { selector: MUTE, scope: OUTPUT, element: element.to_u32() })
+    }
+    let output = Listening { id, addresses: [] }
+    for address in wanted {
+        if !Sys.has(id, address) { continue }
+        if WatchSys.add_listener(id, address, WatchSys.listener(), watch.write.to_i64().to_u64()) != 0 {
+            unlisten(output, watch)
+            return .None
+        }
+        output.addresses.push(address)
+    }
+    .Some(output)
+}
+
+/// Follows the outputs that exist now: starts on new ones and lets go of those
+/// that are gone. An output that refuses is tried again next time, and never
+/// stops the others from being followed.
+pub fn watch_sync(mut listening: Vec<Listening>, watch: Watch) needs { Sys, WatchSys } {
+    let ids = device_ids() ?? []
+    // The list could not be read, or is empty for a moment: keep what there is.
+    if ids.len() == 0 { return }
+    let kept: Vec<Listening> = []
+    for output in listening {
+        let here = false
+        for id in ids { if id == output.id { here = true } }
+        if here {
+            let addresses: Vec<Address> = []
+            for address in output.addresses { addresses.push(address) }
+            kept.push(Listening { id: output.id, addresses })
+        } else {
+            unlisten(output, watch)
+        }
+    }
+    for id in ids {
+        let known = false
+        for output in kept { if output.id == id { known = true } }
+        if known { continue }
+        let channels = output_channels(id) ?? 0
+        if channels == 0 { continue }
+        if listen_to(id, channels, watch) is .Some(output) { kept.push(output) }
+    }
+    listening = kept
+}
+
+/// Subscribes to device and default-output changes. watch_sync adds the outputs.
+pub fn watch_open() -> Watch needs { WatchSys, std.os.Libc } fails { macmix.audio.Failed } {
+    let fds: Vec<i32> = [-1, -1]
+    check("opening the wake pipe", WatchSys.pipe(mut fds))?
+    let watch = Watch { read: fds[0], write: fds[1] }
+    // A full pipe is a wake-up nobody has taken yet, so the write may be dropped.
+    let _ = try { std.os.Libc.fcntl(watch.write, std.os.F_SETFL, std.os.O_NONBLOCK)? } catch { std.os.Errno { .. } => 0i32 }
+    listen(SYSTEM, DEVICES, GLOBAL, MAIN, watch)?
+    listen(SYSTEM, DEFAULT_OUTPUT, GLOBAL, MAIN, watch)?
+    watch
+}
+
+/// The blocking read, as a service a background task may hold.
+@target(os: "macos")
+pub shareable extern service WaitSys {
+    fn read(fd: i32, @ptr mut buffer: [u8], size: u64) -> i64 fails { std.os.Errno } = "read"
+}
+
+/// Blocks until something changed. A burst of notifications is one wake-up.
+pub fn watch_wait(watch: Watch) needs { WaitSys } fails { macmix.audio.Failed } {
+    let buffer = Vec.filled<u8>(64, 0)
+    loop {
+        let code = try {
+            // Nothing read means the pipe was closed.
+            if WaitSys.read(watch.read, mut buffer, 64)? > 0 { return }
+            0i32
+        } catch { std.os.Errno { code } => code }
+        // A signal, such as a window resize, can interrupt the wait.
+        if code != std.os.EINTR { fail macmix.audio.Failed { message: "waiting for audio changes failed" } }
+    }
+}
+
+/// Wakes a waiting reader from the program itself, to let it stop.
+pub fn watch_poke(watch: Watch) needs { std.os.Libc } {
+    signal(watch.write)
+}
+
+namespace macmix.audio
+
+pub layer Backend.CoreAudio: Backend needs { macmix.hal.Sys } {
+    fn list() -> Vec<Device> fails { Failed } { macmix.hal.list()? }
+    fn set_default_output(uid: str) fails { Failed } { macmix.hal.set_default_output(uid)? }
+    fn set_volume(uid: str, percent: u64) fails { Failed } { macmix.hal.set_volume(uid, percent)? }
+    fn set_mute(uid: str, muted: bool) fails { Failed } { macmix.hal.set_mute(uid, muted)? }
+}

@@ -1,0 +1,105 @@
+# Contributing to MacMix
+
+Report a bug or suggest a feature in [GitHub
+issues](https://github.com/olujicz/macmix/issues/new/choose). Report security
+problems privately, as [SECURITY.md](SECURITY.md) describes.
+
+Before you open a pull request, run `just check`. In the description, say what
+changed, which tests you ran, and whether the change touches real audio.
+
+## Prerequisites
+
+MacMix targets macOS 15 or later on Apple silicon. You need the Xcode Command
+Line Tools, [`just`](https://just.systems/), and the
+[Blood](https://github.com/anomalyco/blood) compiler. The [README](README.md#install)
+has the command that installs Blood. `package.blood` pins its version, and
+`just` finds it in `~/.blood/bin` even when that is not on your `PATH`.
+
+Blood is pre-alpha, and its syntax changes between versions. `blood guide`
+documents the version you have.
+
+## Build and install
+
+```sh
+just install  # build and install to ~/.local/bin/macmix
+just build    # build ./bin/macmix
+just run      # run without installing; pass arguments, as in: just run list
+```
+
+Set `MACMIX_INSTALL_DIR` to install somewhere else:
+
+```sh
+MACMIX_INSTALL_DIR=/path/to/bin just install
+```
+
+## Code layout
+
+Everything is in `src/`:
+
+- `main.blood`: the entry point. It opens the mixer with no arguments and
+  hands any arguments to the commands.
+- `audio.blood`: device types and the `Backend` service that the mixer and the
+  commands use.
+- `coreaudio.blood`: the native Core Audio backend and its change
+  notifications.
+- `cli.blood`: the one-shot commands, such as `macmix up` and `macmix use`,
+  and the help text.
+- `completion.blood`: the fish, zsh, and bash completion scripts.
+- `tui.blood`: the mixer: state, input handling, and rendering.
+- `version.blood`: the version that `macmix version` prints.
+- `*_tests.blood`: the tests for the file of the same name.
+
+When you change a command, flag, or alias, update `cli_tests.blood`, the help
+text, the three completion scripts, and the README. When you change how the
+mixer works, update its tests, the README, and `documentation/mixer.md`.
+
+## Development checks
+
+```sh
+just check
+```
+
+This runs the checks CI runs: `blood check` for types and ownership,
+`blood lint`, and the tests with the thread sanitizer. Each step also has its
+own recipe: `typecheck`, `lint`, and `test-race`. CI also builds the release
+binary.
+
+For focused work, run the tests whose names contain some text:
+
+```sh
+just test -k terminal
+```
+
+To move to a newer Blood, change `toolchain` in `package.blood`, run
+`blood pkg update`, and update the version in the README and the installer
+commit in `.github/actions/setup-blood/action.yml`.
+
+## Releases
+
+Pushing a version tag starts `.github/workflows/release.yml`. It tests and
+builds a binary for Apple silicon, signs and notarizes it, and publishes it as
+a GitHub release. To try the build locally, without signing, run
+`just dist 1.2.3`.
+
+For maintainers:
+
+1. Tag a commit on `main` and push the tag:
+
+   ```sh
+   git tag v1.2.3
+   git push origin v1.2.3
+   ```
+
+2. Approve the `release` environment when the workflow asks for it.
+
+Never replace a published archive. Fix a bad release with a new version.
+
+## Audio and test safety
+
+The normal runtime path uses native Core Audio and must not shell out to
+external tools.
+
+The tests use fake backends or only read the real devices, so they never change
+your audio. Nothing tests a real volume change automatically: if you touch
+`coreaudio.blood`, try it by hand on an output you don't mind changing, and say
+so in the pull request.

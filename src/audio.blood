@@ -1,0 +1,68 @@
+/// Backend-neutral device types and the service the CLI talks to.
+namespace macmix.audio
+
+pub struct Device {
+    pub uid: str
+    pub name: str
+    pub is_default: bool
+    pub alive: bool
+    /// Zero for a device with no output stream.
+    pub channels: u64
+    /// A whole percentage, or `.None` for a fixed-level output.
+    pub volume: Option<u64>
+    pub muted: Option<bool>
+}
+
+pub struct Failed {
+    pub message: str
+}
+
+/// Every write targets the output with the given UID, never "the default".
+pub service Backend {
+    fn list() -> Vec<Device> fails { Failed };
+    fn set_default_output(uid: str) fails { Failed };
+    fn set_volume(uid: str, percent: u64) fails { Failed };
+    /// Takes the wanted state, not a toggle, so a mute pressed while the
+    /// state changes elsewhere can never land as an unmute.
+    fn set_mute(uid: str, muted: bool) fails { Failed };
+}
+
+/// The live outputs, in order, with every name made safe to print.
+pub fn outputs(move devices: Vec<Device>) -> Vec<Device> {
+    let kept: Vec<Device> = []
+    for device in move devices {
+        if device.alive && device.channels > 0 {
+            kept.push(Device { name: printable_name(device.name), ..device })
+        }
+    }
+    kept
+}
+
+/// Device names are untrusted: a Bluetooth name is set by the device's owner.
+/// Control characters, line separators and every invisible format character
+/// (Unicode Cc, Cf, Zl and Zp) are dropped: an escape sequence could drive the
+/// terminal, and a bidirectional override could show a different name.
+pub fn printable_name(name: str) -> str {
+    let clean = ""
+    for c in name.chars() {
+        if !hidden(c) { std.text.push_char(mut clean, c) }
+    }
+    clean
+}
+
+priv fn hidden(c: std.text.Char) -> bool {
+    let code: u32 = c
+    for range in HIDDEN {
+        if code >= range.0 && code <= range.1 { return true }
+    }
+    false
+}
+
+/// First and last code point of each run in Unicode Cc, Cf, Zl and Zp.
+priv const HIDDEN: [(u32, u32); 23] = [
+    (0x00, 0x1F), (0x7F, 0x9F), (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD),
+    (0x70F, 0x70F), (0x890, 0x891), (0x8E2, 0x8E2), (0x180E, 0x180E), (0x200B, 0x200F),
+    (0x2028, 0x202E), (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0001, 0xE0001), (0xE0020, 0xE007F),
+]
