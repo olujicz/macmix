@@ -1,0 +1,141 @@
+namespace macmix.screen
+
+/// Sends mouse events on an 80 by 24 screen: three columns of 18 cells from
+/// column 13, bars on rows 4 to 13.
+priv fn moused(events: Vec<(u8, u64, u64)>) -> str {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    let state = State.new()
+    provide { macmix.audio.Backend.Recording(log) } {
+        load(mut state)
+        for event in events {
+            let _ = mouse(mut state, event.0, 0, event.1, event.2)
+            settle(mut state)
+        }
+    }
+    let writes = macmix.audio.written(move log)
+    "${state.focus}|$writes"
+}
+
+test "the wheel changes the focused output" {
+    assert moused([(terminal.MOUSE_SCROLL_UP, 0, 0)]) == "uid-Speakers|volume uid-Speakers 55"
+    assert moused([(terminal.MOUSE_SCROLL_DOWN, 70, 20)]) == "uid-Speakers|volume uid-Speakers 45"
+}
+
+test "a click focuses first, and only then sets the level on the bar" {
+    // The first click on another output's bar moves focus and writes nothing.
+    assert moused([(terminal.MOUSE_PRESS, 40, 4)]) == "uid-AirPods\u{202E} Pro|"
+    assert moused([(terminal.MOUSE_PRESS, 40, 4), (terminal.MOUSE_PRESS, 40, 4)]) == "uid-AirPods\u{202E} Pro|volume uid-AirPods\u{202E} Pro 100"
+    assert moused([(terminal.MOUSE_PRESS, 20, 13)]) == "uid-Speakers|volume uid-Speakers 0"
+    // The name under the bar focuses, but is not the bar.
+    assert moused([(terminal.MOUSE_PRESS, 20, 16)]) == "uid-Speakers|"
+    // Outside every column.
+    assert moused([(terminal.MOUSE_PRESS, 2, 6), (terminal.MOUSE_PRESS, 40, 0), (terminal.MOUSE_PRESS, 40, 22)]) == "uid-Speakers|"
+    // A fixed-level output can be focused; its bar takes no level.
+    assert moused([(terminal.MOUSE_PRESS, 60, 6), (terminal.MOUSE_PRESS, 60, 6)]) == "uid-HDMI|"
+}
+
+test "a drag follows the pointer and never writes to another output" {
+    assert moused([(terminal.MOUSE_PRESS, 20, 4), (terminal.MOUSE_RELEASE, 20, 4), (terminal.MOUSE_DRAG, 20, 13)]) == "uid-Speakers|volume uid-Speakers 100"
+    // Dragging past the ends stops at full and at silence.
+    assert moused([(terminal.MOUSE_PRESS, 20, 8), (terminal.MOUSE_DRAG, 20, 0)]) == "uid-Speakers|volume uid-Speakers 56; volume uid-Speakers 100"
+    assert moused([(terminal.MOUSE_PRESS, 20, 8), (terminal.MOUSE_DRAG, 75, 23)]) == "uid-Speakers|volume uid-Speakers 56; volume uid-Speakers 0"
+    assert percent_for_row(0, 10) == 100
+    assert percent_for_row(9, 10) == 0
+    assert percent_for_row(0, 1) == 100
+}
+
+test "a drag ends when focus leaves its output" {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    provide { macmix.audio.Backend.Recording(log) } {
+        let state = State.new()
+        load(mut state)
+        let _ = mouse(mut state, terminal.MOUSE_PRESS, 0, 20, 8)
+        settle(mut state)
+        let _ = act(mut state, .FocusNext)
+        let _ = mouse(mut state, terminal.MOUSE_DRAG, 0, 20, 4)
+        settle(mut state)
+        assert state.drag is .None
+        // Help closes the mouse off as it does the keyboard.
+        state.help = true
+        let _ = mouse(mut state, terminal.MOUSE_SCROLL_UP, 0, 20, 4)
+        settle(mut state)
+    }
+    let writes = macmix.audio.written(move log)
+    assert writes == "volume uid-Speakers 56"
+}
+
+test "a release always ends the drag, even behind help" {
+    let state = loaded()
+    let _ = mouse(mut state, terminal.MOUSE_PRESS, 0, 20, 8)
+    assert state.drag is .Some(_)
+    let _ = act(mut state, .Help)
+    let _ = mouse(mut state, terminal.MOUSE_RELEASE, 0, 20, 8)
+    assert state.drag is .None
+}
+
+/// Presses each key in turn, letting its write finish, and returns the focused
+/// UID and one line per write.
+priv fn typed(keys: Vec<(u32, u8)>) -> str {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    let state = State.new()
+    provide { macmix.audio.Backend.Recording(log) } {
+        load(mut state)
+        for key in keys {
+            let _ = on_event(mut state, press(key.0, key.1))
+            settle(mut state)
+        }
+    }
+    let writes = macmix.audio.written(move log)
+    "${state.focus}|$writes"
+}
+
+priv fn press(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+}
+
+test "each volume key moves the level by its own step" {
+    let shift = terminal.MOD_SHIFT
+    let steps: Vec<(u32, u8, u64)> = [
+        (terminal.KEY_UP, 0, 55), ('k', 0, 55), ('+', 0, 55), ('+', shift, 55), ('=', 0, 55),
+        (terminal.KEY_DOWN, 0, 45), ('j', 0, 45), ('-', 0, 45), ('_', 0, 45), ('_', shift, 45),
+        (terminal.KEY_UP, shift, 51), ('K', 0, 51), ('K', shift, 51), ('k', shift, 51),
+        (terminal.KEY_DOWN, shift, 49), ('J', 0, 49), ('J', shift, 49), ('j', shift, 49),
+        (terminal.KEY_PAGE_UP, 0, 75), (terminal.KEY_PAGE_DOWN, 0, 25),
+        (terminal.KEY_HOME, 0, 100), (terminal.KEY_END, 0, 0),
+        ('0', 0, 0), ('1', 0, 10), ('4', 0, 40), ('9', 0, 90),
+    ]
+    for step in steps { assert typed([(step.0, step.1)]) == "uid-Speakers|volume uid-Speakers ${step.2}" }
+}
+
+test "each focus, mute and switch key does what the help says" {
+    let shift = terminal.MOD_SHIFT
+    let next: Vec<(u32, u8)> = [(terminal.KEY_RIGHT, 0), ('l', 0), (terminal.KEY_TAB, 0)]
+    for key in next {
+        assert typed([key]) == "uid-AirPods\u{202E} Pro|"
+        assert typed([key, ('d', 0)]) == "uid-Speakers|"
+        assert typed([key, (terminal.KEY_ENTER, 0)]) == "uid-AirPods\u{202E} Pro|use uid-AirPods\u{202E} Pro"
+    }
+    let previous: Vec<(u32, u8)> = [(terminal.KEY_LEFT, 0), ('h', 0), (terminal.KEY_TAB, shift)]
+    for key in previous { assert typed([key]) == "uid-HDMI|" }
+    assert typed([('m', 0)]) == "uid-Speakers|mute uid-Speakers true"
+    assert typed([(' ', 0)]) == "uid-Speakers|mute uid-Speakers true"
+    // A key with no binding does nothing.
+    assert typed([('x', 0), ('m', terminal.MOD_CTRL)]) == "uid-Speakers|"
+}
+
+test "the refresh, help and quit keys work" {
+    let state = loaded()
+    let _ = on_event(mut state, press('r', 0))
+    assert next_job(mut state) is .Some(.List)
+    let state = loaded()
+    let help: Vec<(u32, u8)> = [('?', 0), ('?', terminal.MOD_SHIFT)]
+    for key in help {
+        let _ = on_event(mut state, press(key.0, key.1))
+        assert state.help
+        let _ = on_event(mut state, press(terminal.KEY_ESCAPE, 0))
+        assert !state.help
+    }
+    assert on_event(mut state, press('q', 0)) == .Quit
+    assert on_event(mut state, press('c', terminal.MOD_CTRL)) == .Quit
+    assert on_event(mut state, press(terminal.KEY_ESCAPE, 0)) == .Quit
+}

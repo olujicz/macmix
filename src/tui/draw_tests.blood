@@ -1,0 +1,267 @@
+namespace macmix.screen
+
+/// The screen as plain text.
+priv fn render_screen(state: State, width: u64, height: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in render_lines(state, width, height, true) { out.push(line_text(line)) }
+    out
+}
+
+priv fn screen(state: State, width: u64, height: u64) -> str {
+    std.text.join(render_screen(state, width, height), "\n")
+}
+
+test "the mixer draws a column per output and frames the focused one" {
+    let state = loaded()
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Speakers")
+    assert app.contains("AirPods Pro")
+    assert app.contains("● default")
+    assert app.contains("50%")
+    assert app.contains("fixed")
+    assert app.contains("muted")
+    assert app.contains("↑↓ volume  ←→ focus  Enter switch  m mute  r refresh  ? help  q quit")
+    assert !app.contains("Microphone")
+
+    // The title does not repeat a default output that is on screen.
+    assert app.contains("MacMix")
+    assert !app.contains("● Speakers")
+
+    let lines = render_screen(state, 80, 24)
+    // Speakers at 50%: five track rows, then five filled, inside the focus frame.
+    assert std.text.contains(lines[3], "┏━━┓")
+    assert std.text.contains(lines[8], "┃░░┃")
+    assert std.text.contains(lines[9], "┃██┃")
+    // The muted AirPods at 20% fill with ▒, not █, so mute shows without colour.
+    assert std.text.contains(lines[13], "▒▒")
+}
+
+test "the screen never outgrows the terminal" {
+    let state = loaded()
+    for help in [false, true] {
+        state.help = help
+        for width in [1u64, 5, 12, 20, 40, 80, 200] {
+            for height in [1u64, 2, 3, 5, 6, 7, 9, 14, 19, 24, 60] {
+                let lines = render_screen(state, width, height)
+                assert lines.len() <= height
+                for line in lines { assert std.text.str_width(line) <= width }
+            }
+        }
+    }
+}
+
+test "a narrow terminal slides a window of columns along with focus" {
+    let state = loaded()
+    let app = tui.TestApp.new<Msg>(25, 24)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Outputs 1–2 of 3  ·  1 ›")
+    assert app.contains("Speakers")
+    assert !app.contains("HDMI")
+
+    state.focus = "uid-HDMI"
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("‹ 1  ·  Outputs 2–3 of 3")
+    assert app.contains("HDMI")
+    // With less room the indicator shortens, and is never cut.
+    assert std.text.contains(screen(state, 21, 24), "‹ Outputs 2–3 of 3")
+    // The default is out of view, so the title says what the Mac plays through.
+    assert app.contains("MacMix  ·  ● Speakers 50%")
+    assert !app.contains("● default")
+
+    // Moving back one output does not move the window: it is still in view.
+    state.focus = state.outputs[1].uid.clone()
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("‹ 1  ·  Outputs 2–3 of 3")
+}
+
+test "a terminal one column wide shows the focused output and how to reach the rest" {
+    let state = loaded()
+    let text = screen(state, 14, 24)
+    assert std.text.contains(text, "1/3 ←/→")
+    assert std.text.contains(text, "Speakers")
+    assert !std.text.contains(text, "HDMI")
+    assert std.text.contains(text, "q quit")
+    assert std.text.contains(screen(state, 9, 24), "Resize")
+}
+
+test "a short terminal keeps the focused output, its level and the footer" {
+    let state = loaded()
+    state.focus = state.outputs[1].uid.clone()
+    let text = screen(state, 80, 9)
+    assert std.text.contains(text, "Output 2/3 · ←/→")
+    assert std.text.contains(text, "AirPods Pro · 20% muted")
+    assert std.text.contains(text, "m unmute")
+    assert std.text.contains(text, "q quit")
+    assert !std.text.contains(text, "┏━━┓")
+    assert std.text.contains(screen(state, 80, 3), "AirPods Pro · 20% muted")
+    // Twelve rows are enough for bars again.
+    assert std.text.contains(screen(state, 80, 13), "┏━━┓")
+}
+
+test "the footer and help name only what the focused output can do" {
+    let state = loaded()
+    state.focus = "uid-HDMI"
+    let text = screen(state, 80, 24)
+    assert !std.text.contains(text, "volume")
+    assert !std.text.contains(text, "m mute")
+    assert !std.text.contains(text, "m unmute")
+    assert std.text.contains(text, "Enter switch")
+    state.help = true
+    assert !std.text.contains(screen(state, 80, 24), "volume up")
+    assert std.text.contains(screen(state, 80, 24), "previous output")
+}
+
+test "help lists every binding, and shrinks but keeps the way out" {
+    let state = loaded()
+    state.help = true
+    let full = screen(state, 80, 24)
+    for wanted in ["Keyboard shortcuts", "volume up", "fine down", "coarse up", "silence", "set 0–90%", "next output", "default output", "switch", "mute", "refresh", "? / Esc close help  q quit"] {
+        assert std.text.contains(full, wanted)
+    }
+    let short = screen(state, 80, 12)
+    assert std.text.contains(short, "↑↓/kj vol")
+    assert std.text.contains(short, "?/Esc close")
+    assert std.text.contains(render_screen(state, 80, 2)[0], "? close help · q quit")
+}
+
+test "a loud bar turns amber, then red, from the top" {
+    assert band(50, 9, 10, 5) == .Green
+    assert band(80, 2, 10, 2) == .Green
+    // At 100% the top row is red, the next amber, the rest green.
+    assert band(100, 0, 10, 0) == .Red
+    assert band(100, 1, 10, 0) == .Amber
+    assert band(100, 2, 10, 0) == .Green
+    assert band(85, 2, 10, 2) == .Amber
+}
+
+test "colour is added to the cues, and a terminal without colour loses none" {
+    let state = loaded()
+    let colour = tui.TestApp.new<Msg>(80, 24)
+    colour.draw { mut v => draw(mut state, mut v) }
+    let mono = tui.TestApp.new_mono<Msg>(80, 24)
+    mono.draw { mut v => draw(mut state, mut v) }
+    // The default marker is green (4ADE80) only where the terminal has colour.
+    assert std.text.contains(colour.ansi_str(), "74;222;128")
+    assert !std.text.contains(mono.ansi_str(), "74;222;128")
+    // With colour the empty track is a background; without, it is drawn.
+    assert std.text.contains(colour.ansi_str(), "48;2;30;41;59")
+    assert !colour.contains("░░")
+    assert !std.text.contains(mono.ansi_str(), "48;2;")
+    assert mono.contains("░░")
+    for wanted in ["┏━━┓", "┃██┃", "│▒▒│", "│╱╱│", "muted", "● default", "100 ┃", "FOCUSED"] {
+        assert colour.contains(wanted)
+        assert mono.contains(wanted)
+    }
+}
+
+test "the palette follows the terminal's background" {
+    provide { macmix.audio.Backend.Fake } {
+        let state = State.new()
+        load(mut state)
+        let app = tui.TestApp.new<Msg>(80, 24)
+        app.draw { mut v => draw(mut state, mut v) }
+        // Focus is 67E8F9 on dark, 0369A1 on light.
+        assert std.text.contains(app.ansi_str(), "103;232;249")
+        assert on_event(mut state, terminal.Event.Background { light: true, rgb: .None }) == .Redraw
+        assert on_event(mut state, terminal.Event.Background { light: true, rgb: .None }) == .None
+        let light = tui.TestApp.new<Msg>(80, 24)
+        light.draw { mut v => draw(mut state, mut v) }
+        assert std.text.contains(light.ansi_str(), "3;105;161")
+        assert !std.text.contains(light.ansi_str(), "103;232;249")
+    }
+}
+
+test "a level between two rows shows as a partial block" {
+    assert row_fill(50, 5, 10) == 8
+    assert row_fill(50, 4, 10) == 0
+    // 22% of ten rows is two rows and a quarter.
+    assert row_fill(22, 8, 10) == 8
+    assert row_fill(22, 7, 10) == 2
+    assert row_fill(22, 6, 10) == 0
+    assert row_fill(1, 9, 10) == 1
+    assert row_fill(0, 9, 10) == 0
+    assert row_fill(100, 0, 10) == 8
+    assert row_fill(50, 0, 0) == 0
+    let state = loaded()
+    state.outputs[0].volume = .Some(22)
+    assert std.text.contains(screen(state, 80, 24), "┃▂▂┃")
+    state.outputs[0].volume = .Some(1)
+    assert std.text.contains(screen(state, 80, 24), "┃▁▁┃")
+}
+
+test "the focused bar has a scale when its column has room" {
+    let state = loaded()
+    let wide = screen(state, 80, 24)
+    for marker in ["100 ┃", " 50 ┃", "  0 ┃"] { assert std.text.contains(wide, marker) }
+    // The scale never pushes the bar off its place under the frame.
+    let lines = render_screen(state, 80, 24)
+    assert std.text.contains(lines[3], "    ┏━━┓")
+    assert !std.text.contains(screen(state, 30, 24), "100 ┃")
+    provide { macmix.audio.Backend.Fake } {
+        let _ = act(mut state, .FocusPrevious)
+    }
+    assert state.focus == "uid-HDMI"
+    assert !std.text.contains(screen(state, 80, 24), "100 ")
+}
+
+test "the line under the title spells out the focused output" {
+    let state = loaded()
+    let first = render_screen(state, 80, 24)[1]
+    assert std.text.contains(first, "FOCUSED  ·  Speakers  ·  50%  ·  READY")
+    assert std.text.contains(first, "ch  ·  DEFAULT")
+    // A narrower terminal drops the channel count before it cuts the name.
+    assert !std.text.contains(render_screen(state, 60, 24)[1], "ch")
+    provide { macmix.audio.Backend.Fake } {
+        let _ = act(mut state, .VolumeBy { delta: 5 })
+        // The new level is the feedback; a write on its way is not announced.
+        assert std.text.contains(render_screen(state, 80, 24)[1], "55%  ·  READY")
+        let _ = act(mut state, .FocusNext)
+        assert std.text.contains(render_screen(state, 80, 24)[1], "AirPods Pro  ·  20%  ·  MUTED")
+        let _ = act(mut state, .FocusNext)
+        assert std.text.contains(render_screen(state, 80, 24)[1], "HDMI  ·  n/a  ·  FIXED")
+    }
+    // One column of several already says which output it is.
+    assert !std.text.contains(screen(state, 14, 24), "FOCUSED")
+    // Narrower still, words go before anything is cut: the channel count,
+    // DEFAULT, the FOCUSED label, and last the name.
+    let _ = provide { macmix.audio.Backend.Fake } { act(mut state, .FocusDefault) }
+    assert std.text.contains(render_screen(state, 52, 24)[1], "FOCUSED  ·  Speakers  ·  55%  ·  READY  ·  DEFAULT")
+    assert std.text.trim(render_screen(state, 40, 24)[1]) == "FOCUSED  ·  Speakers  ·  55%  ·  READY"
+    assert std.text.trim(render_screen(state, 34, 24)[1]) == "Speakers  ·  55%  ·  READY"
+    assert std.text.trim(render_screen(state, 20, 24)[1]) == "55%  ·  READY"
+    for width in 20u64..80 {
+        let line = render_screen(state, width, 24)[1]
+        assert std.text.str_width(line) <= width
+        // The name is whole or absent, and the state is never cut.
+        assert std.text.contains(line, "Speakers") || !std.text.contains(line, "Sp")
+        assert std.text.contains(line, "READY")
+    }
+}
+
+test "an output with a level but no mute control says so" {
+    let state = State.new()
+    receive(mut state, [macmix.audio.fake_output("A", true, .Some(40), .None), macmix.audio.fake_output("B", false, .Some(40), .None), macmix.audio.fake_output("HDMI", false, .None, .None)])
+    let lines = render_screen(state, 80, 24)
+    assert std.text.split(std.text.join(lines, "\n"), "mute n/a").len() == 3
+    assert std.text.contains(lines[1], "MUTE N/A")
+    assert std.text.contains(screen(state, 80, 9), "A · 40%, mute n/a")
+}
+
+test "a long name keeps both ends, measured in cells" {
+    assert fit_name("Studio Display (Left)", 13) == "Studio…(Left)"
+    assert fit_name("Studio Display (Right)", 13) == "Studio…Right)"
+    assert fit_name("Mini", 4) == "Mini"
+    assert fit("Speakers", 4) == "Spe…"
+    for name in ["音楽室のスピーカー", "Cafe\u{301} speakers in the back room", "🎧🎧🎧🎧🎧🎧"] {
+        for cells in 0u64..24 {
+            assert std.text.str_width(fit_name(name, cells)) <= cells
+            assert std.text.str_width(fit(name, cells)) <= cells
+        }
+    }
+    // Wide names leave the columns in line.
+    let state = State.new()
+    receive(mut state, [macmix.audio.fake_output("音楽室のスピーカー音楽室", true, .Some(40), .Some(false)), macmix.audio.fake_output("B", false, .Some(40), .Some(false))])
+    let lines = render_screen(state, 40, 24)
+    assert std.text.str_width(lines[3]) == std.text.str_width(lines[15])
+}

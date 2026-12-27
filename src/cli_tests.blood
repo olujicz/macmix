@@ -181,6 +181,19 @@ test "colour is added for a terminal, and never to JSON, names or scripts" {
     }
 }
 
+test "every alias does what its command does" {
+    let pairs: Vec<(str, str)> = [
+        ("st", "status"), ("ls", "list"), ("outputs", "list"), ("vol 30", "volume 30"), ("louder", "up"), ("quieter 10", "down 10"),
+        ("switch hdmi", "use hdmi"), ("volume louder", "up"), ("volume up 10", "up 10"), ("volume quieter", "down"),
+        ("volume down", "down"), ("volume full", "volume max"), ("help", "--help"), ("version", "--version"),
+    ]
+    for pair in pairs {
+        let got = recorded(std.text.split(pair.0, " "))
+        assert !std.text.starts_with(got, "usage: ")
+        assert got == recorded(std.text.split(pair.1, " "))
+    }
+}
+
 test "completion prints a script for each shell" {
     provide { macmix.audio.Backend.Fake } {
         assert std.text.starts_with(execute(["completion", "fish"])?, "# macmix completion for fish.")
