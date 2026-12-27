@@ -95,6 +95,11 @@ For maintainers:
 
 2. Approve the `release` environment when the workflow asks for it.
 
+3. When the release is published, update `Formula/macmix.rb` in
+   [olujicz/homebrew-tap](https://github.com/olujicz/homebrew-tap): put the new
+   version in `url`, and the checksum from the release's `.sha256` file in
+   `sha256`.
+
 Never replace a published archive. Fix a bad release with a new version.
 
 ## Audio and test safety
