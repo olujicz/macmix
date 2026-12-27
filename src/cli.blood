@@ -4,13 +4,8 @@ namespace macmix.cli
 
 priv const BAR_WIDTH: u64 = 20
 
-/// The terminal cells the text takes: a wide character such as 音 takes two.
-pub fn width(text: str) -> u64 {
-    std.text.str_width(text)
-}
-
 priv fn pad_left(text: str, cells: u64) -> str {
-    let have = width(text)
+    let have = std.text.str_width(text)
     let out = if have < cells { std.text.repeat(" ", cells - have) } else { "" }
     out.push(text)
     out
@@ -43,7 +38,7 @@ priv fn bar(percent: u64, muted: bool, colour: bool) -> str {
 /// One output as "name  ██████░░░░  30%  muted", the name padded to name_width.
 pub fn device_line(device: macmix.audio.Device, name_width: u64, colour: bool) -> str {
     let name = device.name.clone()
-    let have = width(device.name)
+    let have = std.text.str_width(device.name)
     if have < name_width { name.push(std.text.repeat(" ", name_width - have)) }
     let line = if device.is_default { paint(colour, BOLD, name) } else { name }
     let .Some(percent) = device.volume else {
@@ -66,8 +61,8 @@ pub fn device_line(device: macmix.audio.Device, name_width: u64, colour: bool) -
 /// Every output with its number and a ● on the default.
 pub fn render_list(outputs: Vec<macmix.audio.Device>, colour: bool) -> str {
     let name_width: u64 = 0
-    for device in outputs { name_width = std.num.max(name_width, width(device.name)) }
-    let index_width = width("${outputs.len()}")
+    for device in outputs { name_width = std.num.max(name_width, std.text.str_width(device.name)) }
+    let index_width = std.text.str_width("${outputs.len()}")
     let out = ""
     for i in 0..outputs.len() {
         let number = i + 1

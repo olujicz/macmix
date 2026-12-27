@@ -112,9 +112,9 @@ test "untrusted names lose their control and format characters" {
 }
 
 test "a wide name keeps the list columns aligned" {
-    assert width("音楽") == 4
+    assert std.text.str_width("音楽") == 4
     let rows = std.text.split(render_list([device("音楽", true, .Some(50), .Some(false)), device("Mini", false, .Some(50), .Some(false))], false), "\n")
-    assert width(rows[0]) == width(rows[1])
+    assert std.text.str_width(rows[0]) == std.text.str_width(rows[1])
     assert std.text.contains(rows[0], "音楽  █")
     assert std.text.contains(rows[1], "Mini  █")
 }

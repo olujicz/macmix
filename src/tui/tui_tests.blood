@@ -92,7 +92,7 @@ test "the screen never outgrows the terminal" {
             for height in [1u64, 2, 3, 5, 6, 7, 9, 14, 19, 24, 60] {
                 let lines = render_screen(state, width, height)
                 assert lines.len() <= height
-                for line in lines { assert macmix.cli.width(line) <= width }
+                for line in lines { assert std.text.str_width(line) <= width }
             }
         }
     }
@@ -541,7 +541,7 @@ test "the line under the title spells out the focused output" {
     assert std.text.trim(render_screen(state, 20, 24)[1]) == "55%  ·  READY"
     for width in 20u64..80 {
         let line = render_screen(state, width, 24)[1]
-        assert macmix.cli.width(line) <= width
+        assert std.text.str_width(line) <= width
         // The name is whole or absent, and the state is never cut.
         assert std.text.contains(line, "Speakers") || !std.text.contains(line, "Sp")
         assert std.text.contains(line, "READY")
@@ -680,13 +680,13 @@ test "a long name keeps both ends, measured in cells" {
     assert fit("Speakers", 4) == "Spe…"
     for name in ["音楽室のスピーカー", "Cafe\u{301} speakers in the back room", "🎧🎧🎧🎧🎧🎧"] {
         for cells in 0u64..24 {
-            assert macmix.cli.width(fit_name(name, cells)) <= cells
-            assert macmix.cli.width(fit(name, cells)) <= cells
+            assert std.text.str_width(fit_name(name, cells)) <= cells
+            assert std.text.str_width(fit(name, cells)) <= cells
         }
     }
     // Wide names leave the columns in line.
     let state = State.new()
     receive(mut state, [output("音楽室のスピーカー音楽室", true, .Some(40), .Some(false)), output("B", false, .Some(40), .Some(false))])
     let lines = render_screen(state, 40, 24)
-    assert macmix.cli.width(lines[3]) == macmix.cli.width(lines[15])
+    assert std.text.str_width(lines[3]) == std.text.str_width(lines[15])
 }

@@ -37,7 +37,7 @@ priv fn backed(text: str, ink: Ink, ground: Ground) -> Span {
 
 priv fn line_width(line: Vec<Span>) -> u64 {
     let total: u64 = 0
-    for piece in line { total += macmix.cli.width(piece.text) }
+    for piece in line { total += std.text.str_width(piece.text) }
     total
 }
 
@@ -81,7 +81,7 @@ priv fn centered(line: Vec<Span>, cells: u64) -> Vec<Span> {
 
 priv fn pad_right(text: str, cells: u64) -> str {
     let out = text.clone()
-    let used = macmix.cli.width(text)
+    let used = std.text.str_width(text)
     if used < cells { out.push(std.text.repeat(" ", cells - used)) }
     out
 }
@@ -179,9 +179,9 @@ priv fn summary(state: State, at: u64, width: u64) -> Vec<Span> {
         }
     }
     let gap = "  ·  "
-    let tail = macmix.cli.width(level) + 5 + macmix.cli.width(word)
+    let tail = std.text.str_width(level) + 5 + std.text.str_width(word)
     let channels = if device.channels > 0 && width >= 64 { "${device.channels}ch" } else { "" }
-    let name_cells = std.num.min(macmix.cli.width(device.name), 16)
+    let name_cells = std.num.min(std.text.str_width(device.name), 16)
     // As the terminal narrows, the least needed words go first: the channel
     // count, then DEFAULT (the column says it too), then the FOCUSED label.
     let lead = true
@@ -189,7 +189,7 @@ priv fn summary(state: State, at: u64, width: u64) -> Vec<Span> {
     loop {
         let taken = tail + 5
         if lead { taken += 7 + 5 }
-        if channels.len() > 0 { taken += 5 + macmix.cli.width(channels) }
+        if channels.len() > 0 { taken += 5 + std.text.str_width(channels) }
         if role { taken += 5 + 7 }
         if width >= taken + name_cells {
             let line: Vec<Span> = []
@@ -257,7 +257,7 @@ priv fn wrap(items: Vec<str>, width: u64) -> Vec<Vec<Span>> {
     let lines: Vec<Vec<Span>> = []
     let line: Vec<Span> = []
     for item in items {
-        if line.len() > 0 && line_width(line) + 2 + macmix.cli.width(item) > width {
+        if line.len() > 0 && line_width(line) + 2 + std.text.str_width(item) > width {
             lines.push(line)
             line = []
         }
@@ -273,7 +273,7 @@ priv fn wrap(items: Vec<str>, width: u64) -> Vec<Vec<Span>> {
 /// The first wording that fits the width, or the shortest one.
 priv fn first_fit(wordings: Vec<str>, width: u64) -> str {
     for wording in wordings {
-        if macmix.cli.width(wording) <= width { return wording.clone() }
+        if std.text.str_width(wording) <= width { return wording.clone() }
     }
     wordings[wordings.len() - 1].clone()
 }
@@ -358,9 +358,9 @@ priv fn title_line(state: State, default_shown: bool, width: u64) -> Vec<Span> {
     }
     if default_shown { return line }
     let level = level_label(state.outputs[at])
-    let taken = 6 + 5 + 2 + 1 + macmix.cli.width(level)
+    let taken = 6 + 5 + 2 + 1 + std.text.str_width(level)
     let name = state.outputs[at].name.clone()
-    if width >= taken + std.num.min(macmix.cli.width(name), 8) {
+    if width >= taken + std.num.min(std.text.str_width(name), 8) {
         line.push(span("  ·  ", .Quiet))
         line.push(span("● ${fit_name(name, width - taken)} $level", .Default))
     }
@@ -385,7 +385,7 @@ priv fn compact(state: State, at: u64, footer: Vec<Vec<Span>>, width: u64, heigh
     }
     if height >= 3 {
         let level = level_label(state.outputs[at])
-        let taken = macmix.cli.width(level) + 3
+        let taken = std.text.str_width(level) + 3
         let name = if width > taken { fit_name(state.outputs[at].name, width - taken) } else { "" }
         lines.push([span(if name.len() > 0 { "$name · $level" } else { level }, .Focus)])
     }
