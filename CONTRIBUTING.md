@@ -1,5 +1,12 @@
 # Contributing to MacMix
 
+Report a bug or suggest a feature in [GitHub
+issues](https://github.com/olujicz/macmix/issues/new/choose). Report security
+problems privately, as [SECURITY.md](SECURITY.md) describes.
+
+Before you open a pull request, run `just check`. In the description, say what
+changed, which tests you ran, and whether the change touches real audio.
+
 ## Prerequisites
 
 MacMix targets macOS with CGO enabled and requires the Xcode Command Line
@@ -37,7 +44,8 @@ MACMIX_INSTALL_DIR=/path/to/bin just install
 
 When you change a command, flag, or alias, update the `internal/cli` tests,
 the help text in `internal/cli/render.go`, the three completion scripts in
-`internal/cli/completion.go`, and the README.
+`internal/cli/completion.go`, and the README. When you change how the
+mixer works, update its tests, the README, and `documentation/mixer.md`.
 
 ## Development checks
 
