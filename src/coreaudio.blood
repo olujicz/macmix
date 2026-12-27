@@ -328,6 +328,11 @@ priv fn signal(fd: i32) needs { std.os.Libc } {
 @derive(Copy)
 pub struct Watch { priv read: i32, priv write: i32 }
 
+priv fn close_pipe(watch: Watch) needs { std.os.Libc } {
+    std.os.close_quiet(std.os.from_raw(watch.read))
+    std.os.close_quiet(std.os.from_raw(watch.write))
+}
+
 priv fn listen(object: u32, selector: u32, scope: u32, element: u32, watch: Watch) needs { WatchSys } fails { macmix.audio.Failed } {
     let address = Address { selector, scope, element }
     check("subscribing to audio changes", WatchSys.add_listener(object, address, WatchSys.listener(), watch.write.to_i64().to_u64()))?
@@ -398,12 +403,18 @@ pub fn watch_open() -> Watch needs { WatchSys, std.os.Libc } fails { macmix.audi
     let fds: Vec<i32> = [-1, -1]
     check("opening the wake pipe", WatchSys.pipe(mut fds))?
     let watch = Watch { read: fds[0], write: fds[1] }
-    // A full pipe is a wake-up nobody has taken yet, so the write may be
-    // dropped. A pipe that could block would stall Core Audio's own thread.
-    let _ = try { std.os.Libc.fcntl(watch.write, std.os.F_SETFL, std.os.O_NONBLOCK)? } catch {
-        std.os.Errno { .. } => fail macmix.audio.Failed { message: "making the wake pipe non-blocking failed" }
+    {
+        errdefer close_pipe(watch)
+        // A full pipe is a wake-up nobody has taken yet, so the write may be
+        // dropped. A pipe that could block would stall Core Audio's own thread.
+        try { std.os.fcntl_nonblocking(watch.write, true)? } catch {
+            std.os.Errno { .. } => fail macmix.audio.Failed { message: "making the wake pipe non-blocking failed" }
+        }
+        listen(SYSTEM, DEVICES, GLOBAL, MAIN, watch)?
     }
-    listen(SYSTEM, DEVICES, GLOBAL, MAIN, watch)?
+    // From here the pipe stays open even on failure: Core Audio may still be
+    // inside the listener, and a closed descriptor's number can be reused.
+    errdefer unlisten(Listening { id: SYSTEM, addresses: [Address { selector: DEVICES, scope: GLOBAL, element: MAIN }] }, watch)
     listen(SYSTEM, DEFAULT_OUTPUT, GLOBAL, MAIN, watch)?
     watch
 }
