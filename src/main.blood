@@ -2,7 +2,7 @@ namespace macmix
 
 /// Opens the mixer when run with no arguments; otherwise runs one command.
 pub fn main() -> u8 {
-    provide { macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, std.sys.SystemEnv, std.sys.SystemStdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.PoolTasks, macmix.audio.Backend.CoreAudio } {
+    provide { macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, macmix.hal.Controls.Hardware, std.sys.SystemEnv, std.sys.SystemStdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.PoolTasks, macmix.audio.Backend.CoreAudio } {
         let args = std.os.args()
         if args.len() == 0 { macmix.screen.run() } else { macmix.cli.run(args) }
     }

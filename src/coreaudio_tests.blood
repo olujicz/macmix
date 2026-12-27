@@ -25,7 +25,7 @@ test "an error never carries control characters from a UID" {
 
 /// These two read the machine's real devices, and change nothing.
 test "the device list holds usable outputs" {
-    provide { Sys } {
+    provide { Sys, Controls.Hardware } {
         let devices = list() ?? []
         let defaults: u64 = 0
         for device in devices {
@@ -40,7 +40,7 @@ test "the device list holds usable outputs" {
 }
 
 test "a write to an unknown output is refused" {
-    provide { Sys } {
+    provide { Sys, Controls.Hardware } {
         let failed: u64 = 0
         try { set_volume("no-such-output", 10)? } catch { macmix.audio.Failed { .. } => { failed += 1 } }
         try { set_mute("no-such-output", true)? } catch { macmix.audio.Failed { .. } => { failed += 1 } }
@@ -81,4 +81,71 @@ test "the listener wakes a waiting reader and never blocks on a full pipe" {
         let woke = try { watch_wait(watch)?; true } catch { macmix.audio.Failed { .. } => false }
         assert woke
     }
+}
+
+/// The controls of one made-up output, by element: 0 is the main control, then
+/// one per channel. Only the settable ones can be read or written.
+priv struct Panel { priv settable: Vec<bool>, priv levels: Vec<f32>, priv mutes: Vec<bool> }
+
+layer Controls.Fake(panel: std.sync.Shared<std.sync.Mutex<Panel>>): Controls {
+    fn writable(_device: u32, _selector: u32, element: u32) -> bool {
+        std.sync.Shared.with_mutex(panel) { mut p => p.settable[element.to_u64()] }
+    }
+    fn level(_device: u32, element: u32) -> f32 fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(panel) { mut p => p.levels[element.to_u64()] }
+    }
+    fn set_level(_device: u32, element: u32, level: f32) fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(panel) { mut p => { p.levels[element.to_u64()] = level } }
+    }
+    fn is_muted(_device: u32, element: u32) -> bool fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(panel) { mut p => p.mutes[element.to_u64()] }
+    }
+    fn set_muted(_device: u32, element: u32, muted: bool) fails { macmix.audio.Failed } {
+        std.sync.Shared.with_mutex(panel) { mut p => { p.mutes[element.to_u64()] = muted } }
+    }
+}
+
+/// The volume and mute as MacMix reports them for a two-channel output.
+priv fn reported() -> str needs { Controls } fails { macmix.audio.Failed } {
+    let level = if volume(1, 2)? is .Some(percent) { "$percent%" } else { "fixed" }
+    let mute = if muted(1, 2)? is .Some(on) { "$on" } else { "none" }
+    "$level $mute"
+}
+
+/// Sets the volume to 80% and mutes a two-channel output whose left channel is
+/// at 25%, right at 50%, and only left muted. Returns what is reported before
+/// and after, whether each write found a control, and every element's state.
+priv fn adjusted(move settable: Vec<bool>) -> str {
+    let panel = std.sync.Shared.new_mutex<Panel>(Panel { settable: move settable, levels: [0.1, 0.25, 0.5], mutes: [false, true, false] })
+    let text = provide { Controls.Fake(panel) } {
+        try {
+            let before = reported()?
+            let set = write_volume(1, 2, 80)?
+            let silenced = write_mute(1, 2, true)?
+            "$before; $set $silenced; ${reported()?}"
+        } catch { macmix.audio.Failed { message } => message }
+    }
+    let left = std.sync.Shared.with_mutex(panel) { mut p => {
+        let levels = [ "${percent_of(level)}" for level in p.levels ]
+        let mutes = [ "$on" for on in p.mutes ]
+        "${std.text.join(levels, " ")}; ${std.text.join(mutes, " ")}"
+    } }
+    std.sync.Shared.release_mutex(move panel)
+    "$text; $left"
+}
+
+test "an output without a main control is set channel by channel" {
+    // The loudest channel is the level, and one muted channel is not a mute.
+    // Both channels move together, and the unusable main control is left alone.
+    assert adjusted([false, true, true]) == "50% false; true true; 80% true; 10 40 80; false true true"
+    // Only the left channel can be changed, so it alone counts.
+    assert adjusted([false, true, false]) == "25% true; true true; 80% true; 10 80 50; false true false"
+}
+
+test "a main control is used alone" {
+    assert adjusted([true, true, true]) == "10% false; true true; 80% true; 80 25 50; true true false"
+}
+
+test "an output with no controls has no level and takes no writes" {
+    assert adjusted([false, false, false]) == "fixed none; false false; fixed none; 10 25 50; false true false"
 }
