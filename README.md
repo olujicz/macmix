@@ -1,8 +1,12 @@
 # MacMix
 
-MacMix controls your Mac's sound from the terminal. Run `macmix` to open a
-mixer in the style of alsamixer, or run one command, such as `macmix up` or
-`macmix use airpods`, and get your prompt back.
+[![Latest release](https://img.shields.io/github/v/release/olujicz/macmix)](https://github.com/olujicz/macmix/releases/latest)
+[![CI](https://github.com/olujicz/macmix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/olujicz/macmix/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/olujicz/macmix)](LICENSE)
+
+MacMix is a terminal audio mixer for macOS. Run `macmix` to open a full-screen
+mixer in the style of alsamixer, or change the sound with one command, such as
+`macmix up` or `macmix use airpods`.
 
 ![The MacMix mixer with four outputs, each with a narrow volume bar. AirPods Pro is focused at 65%, USB Audio Interface is muted, and Studio Display has a fixed volume.](documentation/mixer.png)
 
@@ -11,17 +15,34 @@ mixer in the style of alsamixer, or run one command, such as `macmix up` or
 - Name an output by part of its name: `airpods` is enough.
 - Use it in scripts and hotkeys, with JSON output and clear exit codes.
 
-It talks to Core Audio, the macOS sound system, directly and needs no helper
-tools.
+MacMix controls output devices, such as speakers and headphones. It does not set
+the volume of single apps. It talks to Core Audio, the macOS sound system,
+directly and needs no helper tools.
 
 ## Install
 
 MacMix needs a Mac with Apple silicon and macOS 15 or later. It is built and
 tested on macOS 27, and untested on versions before that.
 
-You build it from source with the [Blood](https://github.com/anomalyco/blood)
-compiler and the Xcode Command Line Tools (`xcode-select --install`). Install
-the Blood version that MacMix uses:
+### Homebrew
+
+```sh
+brew trust --formula olujicz/tap/macmix   # Homebrew 7 and later
+brew install olujicz/tap/macmix
+```
+
+This installs a signed and notarized binary, with tab completion for fish, zsh,
+and bash. To update, run `brew upgrade macmix`. To uninstall, run
+`brew uninstall macmix`.
+
+You can also download the same binary from the
+[latest release](https://github.com/olujicz/macmix/releases/latest).
+
+### Build from source
+
+You need the Xcode Command Line Tools (`xcode-select --install`) and the
+[Blood](https://github.com/anomalyco/blood) compiler. Install the Blood version
+that MacMix uses:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh
@@ -50,9 +71,10 @@ List your outputs. The `●` marks the default:
 
 ```text
 $ macmix list
-1   Studio Display       fixed volume
-2 ● External Headphones  ███████░░░░░░░░░░░░░  35%  muted
-3   Mac mini Speakers    ████░░░░░░░░░░░░░░░░  20%
+1   MacBook Pro Speakers  █████████░░░░░░░░░░░  45%
+2 ● AirPods Pro           █████████████░░░░░░░  65%
+3   USB Audio Interface   ██████░░░░░░░░░░░░░░  30%  muted
+4   Studio Display        fixed volume
 ```
 
 Then try a few commands:
@@ -66,8 +88,8 @@ macmix use airpods     # play through your AirPods
 macmix help            # every command
 ```
 
-[Turn on tab completion](#tab-completion) and your shell fills in commands and
-output names for you.
+With [tab completion](#tab-completion), your shell fills in commands and output
+names for you.
 
 ## The mixer
 
@@ -181,7 +203,11 @@ Flags can go anywhere on the line, so `macmix -d tv volume 30` works too.
 ## Tab completion
 
 Completion fills in commands, flags, and the names of the outputs connected
-right now.
+right now. Homebrew installs the scripts for you. If completion doesn't work,
+[set up Homebrew's completions](https://docs.brew.sh/Shell-Completion) in your
+shell.
+
+If you built MacMix from source, turn completion on yourself:
 
 ```sh
 # fish
@@ -195,8 +221,8 @@ source <(macmix completion zsh)
 eval "$(macmix completion bash)"
 ```
 
-After you update MacMix, run the fish command again so new commands appear.
-The zsh and bash lines load the current script each time a shell starts.
+After you update a source build, run the fish command again so new commands
+appear. The zsh and bash lines load the current script each time a shell starts.
 
 ## Scripts and hotkeys
 
@@ -228,7 +254,12 @@ after you connect it in **Control Center** or **System Settings > Bluetooth**.
 name you want, or use its number from `macmix list`.
 
 **"command not found"** means the folder with the binary is not on your
-`PATH`. Add `~/.local/bin`, or wherever you put it.
+`PATH`. Homebrew uses `/opt/homebrew/bin`, and the source build above uses
+`~/.local/bin`.
+
+**`macmix --version` prints `(devel)` after a Homebrew install** when your shell
+finds an older source build first. `which -a macmix` lists every copy. Delete
+the one you don't want.
 
 **A hotkey does nothing** usually means the hotkey tool can't find `macmix`.
 Use the full path, as in [Hotkeys](documentation/scripting.md#hotkeys).
