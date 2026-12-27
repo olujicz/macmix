@@ -71,7 +71,8 @@ Hotkey tools such as Hammerspoon, skhd, or Shortcuts don't read your shell's
 it.
 
 In Hammerspoon, for example, with the binary where `go install` puts it by
-default:
+default (Homebrew uses `/opt/homebrew/bin/macmix` on Apple silicon and
+`/usr/local/bin/macmix` on Intel):
 
 ```lua
 local macmix = os.getenv("HOME") .. "/go/bin/macmix"

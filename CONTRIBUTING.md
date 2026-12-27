@@ -77,6 +77,29 @@ Format Go sources with `just fmt`. Many lint findings fix themselves with:
 golangci-lint run --fix ./...
 ```
 
+## Releases
+
+Pushing a version tag starts `.github/workflows/release.yml`. It tests and
+builds a universal binary, signs and notarizes it, and publishes it as a GitHub
+release. To try the build locally, without signing, run `just dist 1.2.3`.
+
+For maintainers:
+
+1. Tag a commit on `main` and push the tag:
+
+   ```sh
+   git tag v1.2.3
+   git push origin v1.2.3
+   ```
+
+2. Approve the `release` environment when the workflow asks for it.
+3. In [olujicz/homebrew-tap](https://github.com/olujicz/homebrew-tap), set the
+   version in `url` and the new `sha256` in `Formula/macmix.rb`. The checksum
+   is in the release's `.sha256` file.
+
+Never replace a published archive, because the tap pins its checksum. Fix a bad
+release with a new version.
+
 ## Audio and test safety
 
 The normal runtime path uses native Core Audio and must not shell out to

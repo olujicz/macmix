@@ -16,25 +16,35 @@ tools.
 
 ## Install
 
-MacMix needs macOS, Go 1.26 or later, and the Xcode Command Line Tools
-(`xcode-select --install`).
+With [Homebrew](https://brew.sh/), on Apple silicon or Intel:
+
+```sh
+brew trust --formula olujicz/tap/macmix   # Homebrew 7 and later
+brew install olujicz/tap/macmix
+```
+
+To update, run `brew upgrade macmix`. To uninstall, run
+`brew uninstall macmix`.
+
+You can also download the signed binary from the
+[latest release](https://github.com/olujicz/macmix/releases/latest).
+
+Or build it with Go 1.26 or later and the Xcode Command Line Tools
+(`xcode-select --install`):
 
 ```sh
 go install github.com/olujicz/macmix/cmd/macmix@latest
 ```
 
 Go puts the binary in `$(go env GOPATH)/bin`. Make sure that folder is on
-your `PATH`, then check the install:
+your `PATH`. To update, run the `go install` command again. To uninstall,
+delete the binary.
 
-```sh
-macmix --version
-```
+Check any install with `macmix --version`. If it prints an old version, look
+for a second copy with `which -a macmix`.
 
-To update, run the `go install` command again. To uninstall, delete the
-binary.
-
-MacMix is built and tested on macOS 27. Go 1.26 itself needs macOS 12 or
-later; MacMix is untested on versions before 27.
+MacMix needs macOS 12 or later. It is built and tested on macOS 27, and
+untested on versions before that.
 
 To build from a clone instead, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -171,7 +181,10 @@ Flags can go anywhere on the line, so `macmix -d tv volume 30` works too.
 ## Tab completion
 
 Completion fills in commands, flags, and the names of the outputs connected
-right now.
+right now. Homebrew installs the completion scripts for you; if they don't
+load, see [Homebrew's shell completion
+guide](https://docs.brew.sh/Shell-Completion). For any other install, set them
+up yourself:
 
 ```sh
 # fish
