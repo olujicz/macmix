@@ -539,8 +539,8 @@ priv fn style_for(piece: Span, light: bool, mono: bool) -> tui.Style {
     let style = tui.Style { bold: ink_bold(piece.ink) }
     if mono { return style }
     let colour = ink_colour(piece.ink, light)
-    if colour != 0 { style.foreground = tui.Color.hex(colour) }
-    if piece.ground != .None { style.background = tui.Color.hex(ground_colour(piece.ground, light)) }
+    if colour != 0 { style.foreground = ui.tokens.PackedColor.hex(colour) }
+    if piece.ground != .None { style.background = ui.tokens.PackedColor.hex(ground_colour(piece.ground, light)) }
     style
 }
 

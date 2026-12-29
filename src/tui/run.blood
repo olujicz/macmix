@@ -16,7 +16,7 @@ pub fn run() -> u8 needs { macmix.audio.Backend, macmix.hal.Sys, macmix.hal.Watc
     // Keep the terminal's own background and text colour, so a light terminal
     // stays light under the light palette.
     let theme = rt.theme()
-    theme.base = tui.Color {}
+    theme.base = ui.tokens.PackedColor.default()
     theme.text = tui.InkPen {}
     rt.set_theme(theme)
     let wake = terminal.WakeChannel.open()

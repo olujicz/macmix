@@ -7,8 +7,8 @@ runs:
     - name: Install Blood
       shell: bash
       env:
-        # The installer from Blood v0.0.25. It checks the compiler's SHA-256.
-        INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install/install.sh
+        # The installer from Blood v0.0.26. It checks the compiler's SHA-256.
+        INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/5e39bf1df33b6f948a10ad29dc8060682bf0233d/tools/install/install.sh
       run: |
         version="$(sed -n 's/.*toolchain: "\([0-9.]*\)".*/\1/p' package.blood)"
         curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" "$INSTALLER"
