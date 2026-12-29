@@ -40,12 +40,14 @@ You can name an output three ways:
 - By its **full name**, or by its unique ID (UID) from `macmix list --json`.
 
 If your words fit more than one output, MacMix lists the ones that match and
-changes nothing. Add a word, or use the number. The numbers can change when
+changes nothing. The same goes for a number that is also another output's name
+or UID. Add a word, or use the number. The numbers can change when
 you connect or remove a device, so use a name in scripts.
 
 ## Changing another output
 
-Add `-d` (or `--device`) to change an output without making it the default:
+Add `-d` (or `--device`) to change an output without making it the default.
+`use` takes one output, so don't combine `macmix use tv` with `-d`:
 
 ```sh
 macmix volume 30 -d tv      # set the TV to 30% while you keep listening here
