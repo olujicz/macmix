@@ -99,6 +99,27 @@ test "a short terminal keeps the focused output, its level and the footer" {
     assert std.text.contains(screen(state, 80, 13), "┏━━┓")
 }
 
+test "the smallest terminals still say which output is focused" {
+    let state = loaded()
+    state.focus = state.outputs[1].uid.clone()
+    assert std.text.contains(screen(state, 80, 1), "AirPods Pro · 20% muted")
+    assert std.text.contains(screen(state, 80, 2), "MacMix  ·  ● Speakers 50%")
+    assert std.text.contains(screen(state, 80, 2), "AirPods Pro · 20% muted")
+    // Too narrow for one line: the name takes the title's place.
+    for height in 2u64..12 {
+        let text = screen(state, 10, height)
+        assert std.text.contains(text, "Pro")
+        assert std.text.contains(text, "20% muted")
+    }
+    assert std.text.contains(screen(state, 10, 1), "Pro")
+    // An error still comes first, and the focused output keeps its line.
+    state.error = "broken"
+    assert std.text.contains(screen(state, 80, 1), "✗ broken")
+    assert std.text.contains(screen(state, 80, 2), "✗ broken")
+    assert std.text.contains(screen(state, 80, 2), "AirPods Pro · 20% muted")
+    assert std.text.contains(screen(state, 10, 2), "Pro")
+}
+
 test "the footer and help name only what the focused output can do" {
     let state = loaded()
     state.focus = "uid-HDMI"

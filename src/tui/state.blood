@@ -200,6 +200,20 @@ pub fn request_load(mut state: State) {
     state.reload = true
 }
 
+/// Drops the waiting actions after a failed call. A volume still queued keeps
+/// its unmute, or the output would be turned up and stay silent, unless the
+/// output was muted again after that.
+priv fn drop_actions(mut state: State) {
+    let kept: Vec<str> = []
+    for i in 0..state.actions.len() {
+        if state.actions.get(i) is .Some(waiting) && waiting.kind == .Unmute && has_request(state.queued, waiting.uid) {
+            if index_of(state, waiting.uid) is .Some(at) && !will_be_muted(state, at) { kept.push(waiting.uid.clone()) }
+        }
+    }
+    state.actions.clear()
+    for uid in move kept { state.actions.push_back(Pending { kind: .Unmute, uid }) }
+}
+
 /// Takes in what the worker read, or why it could not.
 priv fn listed(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
     state.loaded = true
@@ -209,7 +223,7 @@ priv fn listed(mut state: State, failure: str, move devices: Vec<macmix.audio.De
             state.error = "could not read audio outputs: $failure"
             state.list_failed = true
         }
-        state.actions.clear()
+        drop_actions(mut state)
         state.warning = ""
         state.notice = ""
         return
@@ -481,7 +495,7 @@ priv fn roll_back(mut state: State, flight: Flight) {
 }
 
 /// The call in flight ended. A failed write rolls the previews back, drops the
-/// waiting actions and stays on the status line until the next key.
+/// waiting actions (see drop_actions) and stays on the status line until the next key.
 pub fn finish(mut state: State, failure: str, move devices: Vec<macmix.audio.Device>) {
     let .Some(flight) = state.flight.take() else { return }
     if flight is .List {
@@ -494,7 +508,7 @@ pub fn finish(mut state: State, failure: str, move devices: Vec<macmix.audio.Dev
         roll_back(mut state, flight)
         // Running what was queued behind a failed write would clear the
         // error before anyone has read it.
-        state.actions.clear()
+        drop_actions(mut state)
         request_load(mut state)
         return
     }

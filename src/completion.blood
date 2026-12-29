@@ -98,10 +98,25 @@ _macmix() {
       # Output names come from devices, and a Bluetooth name is chosen by
       # whoever owns the device. compgen -W would expand $(...) inside one,
       # so match them by hand and quote what goes back to the line.
-      local name
+      # What is typed so far may be quoted or escaped, and the names are not.
+      # read takes the backslashes out without running anything.
+      local name quote=
+      case $cur in
+        \"*|\'*) quote=${cur:0:1} cur=${cur:1} ;;
+      esac
+      [[ $quote == \' ]] || IFS= read cur <<< "$cur"
       COMPREPLY=()
       while IFS= read -r name; do
-        [[ $name == "$cur"* ]] && COMPREPLY+=("$(printf '%q' "$name")")
+        [[ $name == "$cur"* ]] || continue
+        case $quote in
+          # Leave out names that cannot be written inside the open quote.
+          \") [[ $name == *[\"!]* ]] && continue
+              name=$(printf '%s' "$name" | sed 's/[\\$`]/\\&/g') ;;
+          \') [[ $name == *\'* ]] && continue ;;
+          # Not printf %q: bash 3.2 garbles the ’ in names such as "Sam’s AirPods".
+          *) name=$(printf '%s' "$name" | sed 's/[][ #"$\`!&'\''()*,;<=>?^{|}~]/\\&/g') ;;
+        esac
+        COMPREPLY+=("$name")
       done < <(macmix list --names 2>/dev/null)
       return ;;
     volume|vol)

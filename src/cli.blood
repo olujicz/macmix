@@ -238,8 +238,8 @@ priv fn normalize(text: str) -> str {
 
 /// Resolves what a person typed to one output: the number from "macmix list",
 /// the exact UID or name, or words that all appear in exactly one name. Two
-/// outputs can share a name, so a name that fits several is an error, never a
-/// guess.
+/// outputs can share a name, and a name or UID can be another output's number,
+/// so anything that fits several is an error, never a guess.
 pub fn find_output(found: Vec<macmix.audio.Device>, typed: str) -> u64 fails { Usage } {
     let query = std.text.trim(typed)
     if query.len() == 0 { usage("which output? Run 'macmix list' to see them")? }
@@ -248,8 +248,17 @@ pub fn find_output(found: Vec<macmix.audio.Device>, typed: str) -> u64 fails { U
         std.Overflow { .. } => .None,
     }
     if typed_number is .Some(number) {
-        if number >= 1 && number <= found.len().to_i64() { return number.to_u64() - 1 }
-        usage("there is no output $number. Pick 1 to ${found.len()} from 'macmix list'")?
+        let listed = number >= 1 && number <= found.len().to_i64()
+        let exact = false
+        for i in 0..found.len() {
+            if found[i].uid != query && found[i].name != query { continue }
+            exact = true
+            if listed && i + 1 != number.to_u64() {
+                usage("\"$query\" is the number of ${found[number.to_u64() - 1].name}, and also the name or UID of output ${i + 1}. Use ${i + 1}, or more of the name you want")?
+            }
+        }
+        if listed { return number.to_u64() - 1 }
+        if !exact { usage("there is no output $number. Pick 1 to ${found.len()} from 'macmix list'")? }
     }
     for i in 0..found.len() {
         if found[i].uid == query { return i }
@@ -420,6 +429,7 @@ priv fn set_mute(flags: Flags, name: str, args: Vec<str>, change: Mute) -> str n
 
 priv fn use_output(flags: Flags, args: Vec<str>) -> str needs { macmix.audio.Backend } fails { Usage, Problem } {
     let query = if args.len() > 0 { std.text.join(args, " ") } else { flags.device.clone() }
+    if args.len() > 0 && flags.device.len() > 0 { usage("use takes one output, got \"$query\" and --device \"${flags.device}\"")? }
     if query.len() == 0 { usage("which output? For example: macmix use airpods. Run 'macmix list' to see them")? }
     let found = outputs()?
     let at = find_output(found, query)?

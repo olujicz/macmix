@@ -374,24 +374,29 @@ priv fn status_line(state: State) -> Vec<Span> {
     []
 }
 
-/// The focused output in two lines, for a terminal too short for bars.
+/// The focused output in words, for a terminal too short for bars. Its name
+/// goes before everything but an error: keys act on it, so it is never hidden.
 priv fn compact(state: State, at: u64, footer: Vec<Vec<Span>>, width: u64, height: u64) -> Vec<Vec<Span>> {
     let status = status_line(state)
+    let name = state.outputs[at].name.clone()
+    let level = level_label(state.outputs[at])
+    let taken = std.text.str_width(level) + 3
+    let beside = width >= taken + std.num.min(std.text.str_width(name), 8)
+    let focused = if beside { "${fit_name(name, width - taken)} · $level" } else { fit_name(name, width) }
     // Below six rows the status has no line of its own, and an error matters
     // more than the title.
-    let first = if height < 6 && status.len() > 0 { status.clone() } else { title_line(state, state.outputs[at].is_default, width) }
+    let covered = height < 6 && status.len() > 0
+    if height < 2 { return [if covered { status } else { [span(focused, .Focus)] }] }
+    // Too narrow for name and level on one line: the name replaces the title.
+    let split = !beside && !covered
+    let first: Vec<Span> = if covered { status.clone() } else if split { [span(focused, .Focus)] } else { title_line(state, state.outputs[at].is_default, width) }
     let lines: Vec<Vec<Span>> = [first]
     if height >= 8 { lines.push([]) }
     if height >= 5 {
         let count = state.outputs.len()
         lines.push([span(first_fit(["Output ${at + 1}/$count · ←/→", "${at + 1}/$count ←/→"], width), .Quiet)])
     }
-    if height >= 3 {
-        let level = level_label(state.outputs[at])
-        let taken = std.text.str_width(level) + 3
-        let name = if width > taken { fit_name(state.outputs[at].name, width - taken) } else { "" }
-        lines.push([span(if name.len() > 0 { "$name · $level" } else { level }, .Focus)])
-    }
+    lines.push([span(if split { level } else { focused }, .Focus)])
     if height >= 8 || (height >= 6 && status.len() > 0) { lines.push(status) }
     if height >= 7 {
         for line in footer { lines.push(placed(line, 0, width)) }

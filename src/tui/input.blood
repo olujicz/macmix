@@ -4,6 +4,8 @@ namespace macmix.screen
 priv const STEP: i64 = 5
 priv const FINE_STEP: i64 = 1
 priv const COARSE_STEP: i64 = 25
+/// The width of a bar with its frame, as column draws it.
+priv const BAR_CELLS: u64 = 4
 
 /// The level a bar row stands for: the top row is 100, the bottom row 0.
 pub fn percent_for_row(row: u64, rows: u64) -> u64 {
@@ -12,7 +14,8 @@ pub fn percent_for_row(row: u64, rows: u64) -> u64 {
     ((rows - 1 - from_top) * 100 + (rows - 1) / 2) / (rows - 1)
 }
 
-/// The output under a screen cell, and the bar row if the cell is on its bar.
+/// The output under a screen cell, and the bar row if the cell is on its bar
+/// or the frame around it.
 @derive(Copy)
 pub struct Hit { priv index: u64, priv on_bar: bool, priv bar_row: u64, priv bar_rows: u64 }
 
@@ -21,7 +24,9 @@ pub fn hit_test(state: State, col: u64, row: u64) -> Option<Hit> {
     if row < lay.top || row >= lay.top + COLUMN_LABEL_ROWS + lay.bar_rows { return .None }
     if col < lay.left || col >= lay.left + lay.visible * lay.cells { return .None }
     let bar_top = lay.top + 2
-    let on_bar = row >= bar_top && row < bar_top + lay.bar_rows
+    let bar_left = (lay.cells - BAR_CELLS) / 2
+    let cell = (col - lay.left) % lay.cells
+    let on_bar = row >= bar_top && row < bar_top + lay.bar_rows && cell >= bar_left && cell < bar_left + BAR_CELLS
     .Some(Hit {
         index: lay.start + (col - lay.left) / lay.cells,
         on_bar,
@@ -51,7 +56,8 @@ pub fn mouse(mut state: State, kind: u8, button: u8, col: u64, row: u64) -> tui.
             state.focus = state.outputs[hit.index].uid.clone()
             return .Redraw
         }
-        if !hit.on_bar { return .None }
+        // The status line was just cleared.
+        if !hit.on_bar { return .Redraw }
         state.drag = .Some(state.focus.clone())
         return act(mut state, .VolumeTo { level: percent_for_row(hit.bar_row, hit.bar_rows).to_i64() })
     }

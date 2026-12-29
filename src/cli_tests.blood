@@ -132,6 +132,30 @@ test "an output is found by number, UID, name or words, and never guessed" {
     assert recorded(["use", "s"]) == "usage: \"s\" matches Speakers, AirPods Pro. Be more specific, or use the number from 'macmix list'\n[]"
 }
 
+test "a name or UID made of digits is found, unless it is another output's number" {
+    let found: Vec<macmix.audio.Device> = [
+        macmix.audio.fake_output("808", true, .Some(1), .None),
+        macmix.audio.fake_output("TV", false, .Some(1), .None),
+        macmix.audio.Device { uid: "77", ..macmix.audio.fake_output("Dock", false, .Some(1), .None) },
+        macmix.audio.fake_output("2", false, .Some(1), .None),
+        macmix.audio.fake_output("5", false, .Some(1), .None),
+    ]
+    assert find_output(found, "808")? == 0
+    assert find_output(found, "77")? == 2
+    assert find_output(found, "1")? == 0
+    // Its own number and its name agree.
+    assert find_output(found, "5")? == 4
+    let refused = try { find_output(found, "2")?; "" } catch { Usage { message } => message }
+    assert refused == "\"2\" is the number of TV, and also the name or UID of output 4. Use 4, or more of the name you want"
+    let missing = try { find_output(found, "9")?; "" } catch { Usage { message } => message }
+    assert missing == "there is no output 9. Pick 1 to 5 from 'macmix list'"
+}
+
+test "use refuses a second output instead of ignoring it" {
+    assert recorded(["use", "hdmi", "-d", "airpods"]) == "usage: use takes one output, got \"hdmi\" and --device \"airpods\"\n[]"
+    assert recorded(["use", "-d", "hdmi"]) == "HDMI  fixed volume\n[use uid-HDMI]"
+}
+
 test "--json prints one output, or every output with its number" {
     provide { macmix.audio.Backend.Fake } {
         assert execute(["--json"])? == "{\n  \"name\": \"Speakers\",\n  \"uid\": \"uid-Speakers\",\n  \"default\": true,\n  \"volume\": 50,\n  \"muted\": false,\n  \"channels\": 2\n}\n"
@@ -207,6 +231,18 @@ test "completion prints a script for each shell" {
     assert recorded(["completion"]) == "usage: which shell? Use: macmix completion bash, zsh, or fish\n[]"
     assert recorded(["completion", "tcsh"]) == "usage: no completion for \"tcsh\". Use bash, zsh, or fish\n[]"
     assert recorded(["completio"]) == "usage: unknown command \"completio\". Did you mean \"completion\"?\n[]"
+}
+
+test "bash completion compares names with what is typed, without its quotes" {
+    provide { macmix.audio.Backend.Fake } {
+        let script = execute(["completion", "bash"])?
+        // An open quote and the backslashes go before the names are compared.
+        assert std.text.contains(script, r#"\"*|\'*) quote=${cur:0:1} cur=${cur:1} ;;"#)
+        assert std.text.contains(script, r#"[[ $quote == \' ]] || IFS= read cur <<< "$cur""#)
+        // A name comes from a device, so everything the shell reads is escaped.
+        assert std.text.contains(script, r##"sed 's/[][ #"$\`!&'\''()*,;<=>?^{|}~]/\\&/g'"##)
+        assert std.text.contains(script, r#"sed 's/[\\$`]/\\&/g'"#)
+    }
 }
 
 test "help names the JSON flag and shows examples" {
