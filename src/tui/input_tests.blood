@@ -31,7 +31,38 @@ test "a click focuses first, and only then sets the level on the bar" {
     // Outside every column.
     assert moused([(terminal.MOUSE_PRESS, 2, 6), (terminal.MOUSE_PRESS, 40, 0), (terminal.MOUSE_PRESS, 40, 22)]) == "uid-Speakers|"
     // A fixed-level output can be focused; its bar takes no level.
-    assert moused([(terminal.MOUSE_PRESS, 60, 6), (terminal.MOUSE_PRESS, 60, 6)]) == "uid-HDMI|"
+    assert moused([(terminal.MOUSE_PRESS, 57, 6), (terminal.MOUSE_PRESS, 57, 6)]) == "uid-HDMI|"
+}
+
+test "only the bar and its frame take a level, not the blank space beside them" {
+    // The focused bar and its frame are in columns 20 to 23.
+    for col in [13u64, 16, 19, 24, 30] {
+        assert moused([(terminal.MOUSE_PRESS, col, 4)]) == "uid-Speakers|"
+    }
+    for col in [20u64, 23] {
+        assert moused([(terminal.MOUSE_PRESS, col, 4)]) == "uid-Speakers|volume uid-Speakers 100"
+    }
+    // The blank space still focuses another output.
+    assert moused([(terminal.MOUSE_PRESS, 32, 4)]) == "uid-AirPods\u{202E} Pro|"
+    // They are where they are drawn, at every width.
+    let state = loaded()
+    for width in 10u64..100 {
+        state.width = width
+        let row: u64 = if visible_columns(3, width) < 3 { 5 } else { 4 }
+        let line = render_screen(state, width, state.height)[row]
+        let frame = std.text.str_width(line[0..std.text.find(line, "┃")?])
+        for col in 0..width {
+            let on_bar = hit_test(state, col, row) is .Some(hit) && hit.index == 0 && hit.on_bar
+            assert on_bar == (col >= frame && col < frame + BAR_CELLS)
+        }
+    }
+}
+
+test "a click on the focused column redraws, so a cleared error leaves the screen" {
+    let state = loaded()
+    state.error = "broken"
+    assert mouse(mut state, terminal.MOUSE_PRESS, 0, 20, 16) == .Redraw
+    assert state.error == ""
 }
 
 test "a drag follows the pointer and never writes to another output" {
