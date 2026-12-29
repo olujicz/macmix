@@ -7,8 +7,6 @@ priv const MAX_BAR_ROWS: u64 = 10
 priv const MIN_BAR_ROWS: u64 = 3
 /// The rows a column adds to its bar: level, two frame rows, state, name, role.
 priv const COLUMN_LABEL_ROWS: u64 = 6
-/// The shortest terminal that gets the full list of shortcuts.
-priv const FULL_HELP_ROWS: u64 = 20
 /// A bar row fills in eighths; a column this wide has room for the scale.
 priv const FILL_LEVELS: u64 = 8
 priv const GUTTER_COLUMN: u64 = 12
@@ -100,11 +98,16 @@ pub fn band(percent: u64, row: u64, rows: u64, top_filled: u64) -> Ink {
     if level >= RED_VOLUME { .Red } else if level >= AMBER_VOLUME { .Amber } else { .Green }
 }
 
+/// The height of the level in eighths of a row.
+priv fn filled_units(percent: u64, rows: u64) -> u64 {
+    std.num.min((percent * rows * FILL_LEVELS + 50) / 100, rows * FILL_LEVELS)
+}
+
 /// How full a bar row is, from 0 to FILL_LEVELS: a level between two rows
 /// shows as a partial block on the row it has reached.
 pub fn row_fill(percent: u64, row: u64, rows: u64) -> u64 {
     if rows == 0 || row >= rows { return 0 }
-    let units = std.num.min((percent * rows * FILL_LEVELS + 50) / 100, rows * FILL_LEVELS)
+    let units = filled_units(percent, rows)
     let from_bottom = rows - 1 - row
     if from_bottom < units / FILL_LEVELS { return FILL_LEVELS }
     if from_bottom == units / FILL_LEVELS { units % FILL_LEVELS } else { 0 }
@@ -126,7 +129,9 @@ priv fn bar_cell(device: macmix.audio.Device, row: u64, rows: u64, plain: bool) 
     let ground: Ground = if muted { .MutedTrack } else { .Track }
     let fill = row_fill(percent, row, rows)
     if fill == 0 { return if plain { span("░░", .Track) } else { backed("  ", .Plain, ground) } }
-    let top_filled = rows - std.num.min(rows, (percent * rows + 50) / 100)
+    // The row the level has reached, however little of it is filled: its colour
+    // follows the level itself, not the top of the row.
+    let top_filled = rows - (filled_units(percent, rows) + FILL_LEVELS - 1) / FILL_LEVELS
     if fill >= FILL_LEVELS {
         return if muted { backed("▒▒", .Muted, ground) } else { backed("██", band(percent, row, rows, top_filled), ground) }
     }
@@ -177,6 +182,10 @@ priv fn summary(state: State, at: u64, width: u64) -> Vec<Span> {
         } else {
             word = "MUTE N/A"
         }
+    } else if device.muted is .Some(on) && on {
+        level = "fixed"
+        word = "MUTED"
+        ink = .Muted
     }
     let gap = "  ·  "
     let tail = std.text.str_width(level) + 5 + std.text.str_width(word)
@@ -237,34 +246,59 @@ pub fn window_start(state: State, visible: u64) -> u64 {
     start
 }
 
-/// The footer names only what the focused output can do.
-priv fn footer_items(state: State) -> Vec<str> {
-    let items: Vec<str> = []
-    if focus_index(state) is .Some(i) {
-        if state.outputs[i].volume is .Some(_) { items.push("↑↓ volume") }
-        items.push("←→ focus")
-        items.push("Enter switch")
-        if state.outputs[i].muted is .Some(on) { items.push(if on { "m unmute" } else { "m mute" }) }
+/// The footer's keys, each with what it does.
+priv fn footer_keys(volume: bool, focus: bool, mute: str) -> Vec<(str, str)> {
+    let items: Vec<(str, str)> = []
+    if volume { items.push(("↑↓", "volume")) }
+    if focus {
+        items.push(("←→", "focus"))
+        items.push(("Enter", "switch"))
     }
-    items.push("r refresh")
-    items.push("? help")
-    items.push("q quit")
+    if mute.len() > 0 { items.push(("m", mute.clone())) }
+    items.push(("r", "refresh"))
+    items.push(("?", "help"))
+    items.push(("q", "quit"))
     items
 }
 
-/// Lays the items out on as many lines as the width needs, so none is cut.
-priv fn wrap(items: Vec<str>, width: u64) -> Vec<Vec<Span>> {
+/// What m does to the output, or nothing when it has no mute.
+priv fn mute_word(device: macmix.audio.Device) -> str {
+    let .Some(on) = device.muted else { return "" }
+    if on { "unmute" } else { "mute" }
+}
+
+/// The footer names only what the focused output can do.
+priv fn footer_items(state: State) -> Vec<(str, str)> {
+    let .Some(i) = focus_index(state) else { return footer_keys(false, false, "") }
+    footer_keys(state.outputs[i].volume is .Some(_), true, mute_word(state.outputs[i]))
+}
+
+/// The rows kept for the footer: enough for every output, muted or not, so
+/// the bars stay where they are when focus moves.
+priv fn footer_rows(state: State, width: u64) -> u64 {
+    let volume = false
+    let mute = ""
+    for device in state.outputs {
+        if device.volume is .Some(_) { volume = true }
+        if device.muted is .Some(_) { mute = "unmute" }
+    }
+    wrap(footer_keys(volume, true, mute), width).len()
+}
+
+/// Lays the keys out on as many lines as the width needs. One too long for a
+/// line of its own loses its word rather than being cut.
+priv fn wrap(items: Vec<(str, str)>, width: u64) -> Vec<Vec<Span>> {
     let lines: Vec<Vec<Span>> = []
     let line: Vec<Span> = []
     for item in items {
-        if line.len() > 0 && line_width(line) + 2 + std.text.str_width(item) > width {
+        let whole = std.text.str_width(item.0) + 1 + std.text.str_width(item.1)
+        if line.len() > 0 && line_width(line) + 2 + whole > width {
             lines.push(line)
             line = []
         }
         if line.len() > 0 { line.push(span("  ", .Plain)) }
-        let words = std.text.split(item, " ")
-        line.push(span(words[0], .Key))
-        line.push(span(" ${words[1]}", .Quiet))
+        line.push(span(item.0, .Key))
+        if whole <= width { line.push(span(" ${item.1}", .Quiet)) }
     }
     if line.len() > 0 { lines.push(line) }
     lines
@@ -293,55 +327,80 @@ priv fn clip(lines: Vec<Vec<Span>>, width: u64, height: u64) -> Vec<Vec<Span>> {
     out
 }
 
-priv fn help_lines(state: State, height: u64) -> Vec<Vec<Span>> {
-    let has_volume = false
-    let mute = ""
-    if focus_index(state) is .Some(i) {
-        has_volume = state.outputs[i].volume is .Some(_)
-        if state.outputs[i].muted is .Some(on) { mute = if on { "unmute" } else { "mute" } }
-    }
-    let lines: Vec<Vec<Span>> = []
-    // A very short terminal keeps the way out on the first line.
-    if height < 6 {
-        lines.push([span("? close help · q quit", .Key)])
-        lines.push([span(if has_volume { "↑↓ volume · ←→ focus · Enter switch" } else { "←→ focus · Enter switch" }, .Quiet)])
-        lines.push([span(if mute.len() > 0 { "m $mute · r refresh · Esc close" } else { "r refresh · Esc close" }, .Quiet)])
-        return lines
-    }
-    lines.push([span("Keyboard shortcuts", .Title)])
-    if height < FULL_HELP_ROWS {
-        if has_volume { lines.push([span("↑↓/kj vol  ⇧↑↓ 1%  0–9 set", .Quiet)]) }
-        lines.push([span("←→/hl focus  d default  Enter switch", .Quiet)])
-        lines.push([span(if mute.len() > 0 { "m/Space $mute  r refresh  ?/Esc close" } else { "r refresh  ?/Esc close" }, .Quiet)])
-        lines.push([])
-        lines.push([span("? / Esc close help  q quit", .Key)])
-        return lines
-    }
+/// Every binding on a line of its own, for a terminal with room for them all.
+priv fn full_help(has_output: bool, has_volume: bool, mute: str) -> Vec<Vec<Span>> {
     let entries: Vec<(str, str)> = []
     if has_volume {
-        entries.push(("↑ / k", "volume up"))
-        entries.push(("↓ / j", "volume down"))
-        entries.push(("⇧↑ / K", "fine up"))
-        entries.push(("⇧↓ / J", "fine down"))
+        entries.push(("↑ k + =", "volume up"))
+        entries.push(("↓ j - _", "volume down"))
+        entries.push(("⇧↑ K", "fine up"))
+        entries.push(("⇧↓ J", "fine down"))
         entries.push(("PgUp", "coarse up"))
         entries.push(("PgDn", "coarse down"))
         entries.push(("Home", "full volume"))
         entries.push(("End", "silence"))
         entries.push(("0 – 9", "set 0–90%"))
     }
-    entries.push(("← / h", "previous output"))
-    entries.push(("→ / l", "next output"))
-    entries.push(("d", "default output"))
-    entries.push(("Enter", "switch"))
-    if mute.len() > 0 { entries.push(("m", mute.clone())) }
+    if has_output {
+        entries.push(("← h ⇧Tab", "previous output"))
+        entries.push(("→ l Tab", "next output"))
+        entries.push(("d", "default output"))
+        entries.push(("Enter", "switch"))
+    }
+    if mute.len() > 0 { entries.push(("m Space", mute.clone())) }
     entries.push(("r", "refresh"))
-    lines.push([])
+    let lines: Vec<Vec<Span>> = [[span("Keyboard shortcuts", .Title)], []]
     for entry in entries {
-        lines.push([span(pad_right(entry.0, 9), .Key), span(pad_right(entry.1, 16), .Quiet)])
+        lines.push([span(pad_right(entry.0, 10), .Key), span(pad_right(entry.1, 16), .Quiet)])
     }
     lines.push([])
-    lines.push([span(if has_volume { "Mouse: wheel or drag a bar · click focuses" } else { "Mouse: click focuses an output" }, .Quiet)])
-    lines.push([span("? / Esc close help  q quit", .Key)])
+    if has_output { lines.push([span(if has_volume { "Mouse: wheel or drag a bar · click focuses" } else { "Mouse: click focuses an output" }, .Quiet)]) }
+    lines.push([span("? Esc close help  q Ctrl+C quit", .Key)])
+    lines
+}
+
+/// The shortcuts that work now: one per line, or packed together when the
+/// terminal is too small for that. The way out is never cut off.
+priv fn help_lines(state: State, width: u64, height: u64) -> Vec<Vec<Span>> {
+    let has_output = false
+    let has_volume = false
+    let mute = ""
+    if focus_index(state) is .Some(i) {
+        has_output = true
+        has_volume = state.outputs[i].volume is .Some(_)
+        mute = mute_word(state.outputs[i])
+    }
+    let full = full_help(has_output, has_volume, mute)
+    let widest: u64 = 0
+    for line in full { widest = std.num.max(widest, line_width(line)) }
+    if full.len() <= height && widest <= width { return full }
+
+    // The most used keys first: a very small terminal cuts the rest.
+    let items: Vec<(str, str)> = []
+    if has_volume { items.push(("↑↓/kj", "vol")) }
+    if has_output { items.push(("←→/hl", "focus")) }
+    if mute.len() > 0 { items.push(("m/Space", mute.clone())) }
+    if has_output { items.push(("Enter", "switch")) }
+    items.push(("r", "refresh"))
+    if has_output { items.push(("d", "default")) }
+    if has_volume {
+        items.push(("⇧↑↓", "1%"))
+        items.push(("PgUp/PgDn", "25%"))
+        items.push(("0–9", "set"))
+        items.push(("Home/End", "100/0"))
+    }
+    let keys = wrap(items, width)
+    let exit = wrap([("?/Esc", "close"), ("q", "quit")], width)
+    let lines: Vec<Vec<Span>> = []
+    if keys.len() + exit.len() + 2 <= height {
+        lines.push([span(first_fit(["Keyboard shortcuts", "Shortcuts", "Keys"], width), .Title)])
+        for line in keys { lines.push(line.clone()) }
+        lines.push([])
+        for line in exit { lines.push(line.clone()) }
+        return lines
+    }
+    for line in exit { lines.push(line.clone()) }
+    for line in keys { lines.push(line.clone()) }
     lines
 }
 
@@ -376,7 +435,7 @@ priv fn status_line(state: State) -> Vec<Span> {
     []
 }
 
-/// The focused output in words, for a terminal too short for bars. Its name
+/// The focused output in words, for a terminal too small for bars. Its name
 /// goes before everything but an error: keys act on it, so it is never hidden.
 priv fn compact(state: State, at: u64, footer: Vec<Vec<Span>>, width: u64, height: u64) -> Vec<Vec<Span>> {
     let status = status_line(state)
@@ -399,6 +458,7 @@ priv fn compact(state: State, at: u64, footer: Vec<Vec<Span>>, width: u64, heigh
         lines.push([span(first_fit(["Output ${at + 1}/$count · ←/→", "${at + 1}/$count ←/→"], width), .Quiet)])
     }
     lines.push([span(if split { level } else { focused }, .Focus)])
+    if covered && !beside && height >= 3 { lines.push([span(level, .Focus)]) }
     if height >= 8 || (height >= 6 && status.len() > 0) { lines.push(status) }
     if height >= 7 {
         for line in footer { lines.push(placed(line, 0, width)) }
@@ -426,8 +486,7 @@ pub fn layout(state: State, width: u64, height: u64) -> Option<Layout> {
     let visible = visible_columns(count, width)
     if state.help || count == 0 || visible == 0 { return .None }
     let windowed = visible < count
-    let footer_rows = wrap(footer_items(state), width).len()
-    let chrome = 3 + footer_rows + if windowed { 1 } else { 0 }
+    let chrome = 3 + footer_rows(state, width) + if windowed { 1 } else { 0 }
     if height < chrome + COLUMN_LABEL_ROWS + MIN_BAR_ROWS { return .None }
     let cells = std.num.min(MAX_COLUMN, width / visible)
     .Some(Layout {
@@ -445,7 +504,7 @@ pub fn layout(state: State, width: u64, height: u64) -> Option<Layout> {
 /// terminal. Every output stays reachable at any size: columns that do not
 /// fit slide in as focus moves, and a short terminal shows the focused one.
 pub fn render_lines(state: State, width: u64, height: u64, plain: bool) -> Vec<Vec<Span>> {
-    if state.help { return clip(help_lines(state, height), width, height) }
+    if state.help { return clip(help_lines(state, width, height), width, height) }
     let count = state.outputs.len()
     let footer = wrap(footer_items(state), width)
     if count == 0 {
@@ -455,9 +514,6 @@ pub fn render_lines(state: State, width: u64, height: u64, plain: bool) -> Vec<V
         lines.push([])
         for line in footer { lines.push(placed(line, 0, width)) }
         return clip(lines, width, height)
-    }
-    if visible_columns(count, width) == 0 {
-        return clip([[span("MacMix", .Title)], [span("Resize terminal — mixer needs $MIN_COLUMN columns", .Quiet)]], width, height)
     }
     let at = if focus_index(state) is .Some(i) { i } else { 0 }
     let .Some(lay) = layout(state, width, height) else {

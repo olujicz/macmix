@@ -15,6 +15,10 @@ after you connect it in **Control Center** or **System Settings > Bluetooth**.
 **"matches …"** means your words fit more than one output. Add a word from the
 name you want, or use its number from `macmix list`.
 
+**"The mixer needs a terminal"** means `macmix` ran without a command while its
+input or output was a pipe or a file, as in a script. Use a
+[command](commands.md) there, such as `macmix status`.
+
 **"command not found"** means the folder with the binary is not on your
 `PATH`. Homebrew uses `/opt/homebrew/bin`, and a [source build](install.md#build-from-source)
 uses `~/.local/bin`.

@@ -14,6 +14,12 @@ line: GitHub shows a line break inside a bullet as a real one.
 - "Finishing changes…" stays on screen until the mixer closes, and the mouse no longer moves focus in the meantime.
 - When the focused output disappears, the mixer says where focus went and ignores volume, mute and switch keys for about a second, so a held key cannot change the new output.
 - A failed volume change no longer resets the level shown for other outputs that are still waiting to be changed.
+- The help view no longer gets cut off in narrow windows. It now also lists `Space`, `Tab`, `+`, `-` and `Ctrl+C`, and leaves out keys that do nothing when there are no outputs.
+- Running `macmix` without a terminal, as in `macmix | cat`, now says why it can't open the mixer. It used to exit with code 1 and no message.
+- Volume bars turn red from 95% at every window height. They used to turn red at 94%, or at 81% in a short window.
+- The line under the title now says when an output with a fixed volume is muted.
+- Windows narrower than 10 columns show the focused output and its level instead of a message to resize. Keys changed the volume there without showing it.
+- The volume bars no longer change height or disappear when you move focus in a window about 60 columns wide.
 
 ## 0.2.1 - 2026-12-29
 
