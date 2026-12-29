@@ -7,7 +7,31 @@ priv fn send_next(mut state: State, jobs: std.sync.Channel<Job>) {
     let _ = jobs.send(move job)
 }
 
-pub fn run() -> u8 needs { macmix.audio.Backend, macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+/// How long quitting waits for the call in flight: ANSWER_WAITS times ANSWER_WAIT_NS,
+/// one second in all.
+priv const ANSWER_WAITS: u64 = 10
+priv const ANSWER_WAIT_NS: u64 = 100000000
+
+/// Takes in the result of the call in flight once the screen is gone, so its
+/// failure can still be reported. False when it does not come: a call stuck in
+/// Core Audio cannot be interrupted.
+priv fn last_answer(mut state: State, inbox: std.sync.Channel<Msg>) -> bool {
+    let waits: u64 = 0
+    while state.flight is .Some(_) {
+        match inbox.recv_timeout(ANSWER_WAIT_NS) {
+            .Ok(.Finished { failure, devices }) => finish(mut state, failure, move devices),
+            .Ok(_) => {},
+            .Err(.Timeout) => {
+                waits += 1
+                if waits >= ANSWER_WAITS { return false }
+            },
+            .Err(_) => return false,
+        }
+    }
+    true
+}
+
+pub fn run() -> u8 needs { macmix.audio.Backend, std.sys.Stdio, macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     // Without change notifications the mixer still works: the clock reads the
     // device list more often, and the failure never reaches the status line.
     let watch: Option<macmix.hal.Watch> = try { .Some(macmix.hal.watch_open()?) } catch { macmix.audio.Failed { .. } => .None }
@@ -87,6 +111,14 @@ pub fn run() -> u8 needs { macmix.audio.Backend, macmix.hal.Sys, macmix.hal.Watc
             } },
         )
         std.sync.Channel.close(stop)
+        let answered = last_answer(mut state, inbox)
+        let problem = farewell(state, answered)
+        if problem.len() > 0 {
+            std.sys.Stdio.eprintln("✗ $problem")
+            status = 1
+        }
+        // Joining the worker would hang with it. The terminal is already restored.
+        if !answered { std.os.exit(if status == 0 { 0 } else { 1 }) }
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(inbox)
         if watch is .Some(open) { macmix.hal.watch_poke(open) }

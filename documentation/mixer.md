@@ -37,11 +37,17 @@ Changes from the menu bar, the volume keys, or another app appear on their own,
 and so do devices you plug in or connect. The mixer also checks for changes on
 a timer, in case Core Audio stops sending notices.
 
+If the focused output disappears, focus moves to another one and the status line
+says so. For about a second, volume keys, `m`, `Enter`, scrolling and the bar do
+nothing, so a key you were still holding cannot change the new output. Moving
+focus yourself ends that at once.
+
 ## Keys pressed during a change
 
 Keys you press while a change is still being written **wait their turn**. Volume
 keys add up, and `m`, `Enter`, or `r` run once the write finishes, on the
-output that was focused when you pressed them. You can move focus to another
+output that was focused when you pressed them. `m` asks for the opposite of the
+mute state on screen, even if another app changes it in the meantime. You can move focus to another
 output while a change is being written. If the write or a device refresh fails,
 MacMix shows the error and drops any waiting `m`, `Enter`, or `r`, so press
 them again.
@@ -50,7 +56,10 @@ Turning the volume up, by key, wheel or drag, also **unmutes** the output, like
 the volume keys on a Mac keyboard. Turning it down does not.
 
 If you quit while changes are still waiting, the mixer writes them first and then
-closes. Press `q` again to skip the ones that have not started.
+closes. Until then the status line says so, and other keys and the mouse do
+nothing. Press `q` again to skip the ones that have not started. If one fails, or
+Core Audio does not answer within a second of closing, the mixer prints the error
+in your shell and exits with code 1.
 
 ## Outputs without a volume or mute control
 

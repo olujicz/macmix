@@ -44,15 +44,19 @@ pub fn mouse(mut state: State, kind: u8, button: u8, col: u64, row: u64) -> tui.
         state.drag = .None
         return .None
     }
-    if state.help { return .None }
+    if state.help || state.quitting { return .None }
     if kind == terminal.MOUSE_SCROLL_UP { return act(mut state, .VolumeBy { delta: STEP }) }
     if kind == terminal.MOUSE_SCROLL_DOWN { return act(mut state, .VolumeBy { delta: 0 - STEP }) }
     if button != 0 { return .None }
     if kind == terminal.MOUSE_PRESS {
         state.drag = .None
         let .Some(hit) = hit_test(state, col, row) else { return .None }
+        let elsewhere = state.outputs[hit.index].uid != state.focus
+        // Focus just moved here by itself: the click was aimed at what was here before.
+        if state.hold > 0 && !elsewhere { return .None }
+        state.hold = 0
         clear_status(mut state)
-        if state.outputs[hit.index].uid != state.focus {
+        if elsewhere {
             state.focus = state.outputs[hit.index].uid.clone()
             return .Redraw
         }
