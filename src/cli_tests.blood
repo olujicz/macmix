@@ -233,6 +233,18 @@ test "completion prints a script for each shell" {
     assert recorded(["completio"]) == "usage: unknown command \"completio\". Did you mean \"completion\"?\n[]"
 }
 
+test "bash completion compares names with what is typed, without its quotes" {
+    provide { macmix.audio.Backend.Fake } {
+        let script = execute(["completion", "bash"])?
+        // An open quote and the backslashes go before the names are compared.
+        assert std.text.contains(script, r#"\"*|\'*) quote=${cur:0:1} cur=${cur:1} ;;"#)
+        assert std.text.contains(script, r#"[[ $quote == \' ]] || IFS= read cur <<< "$cur""#)
+        // A name comes from a device, so everything the shell reads is escaped.
+        assert std.text.contains(script, r##"sed 's/[][ #"$\`!&'\''()*,;<=>?^{|}~]/\\&/g'"##)
+        assert std.text.contains(script, r#"sed 's/[\\$`]/\\&/g'"#)
+    }
+}
+
 test "help names the JSON flag and shows examples" {
     provide { macmix.audio.Backend.Fake } {
         let text = execute(["help"])?
