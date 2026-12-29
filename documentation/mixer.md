@@ -71,7 +71,8 @@ channel to 0%.
 The layout fits the terminal. When not every output fits, the columns scroll
 sideways as you move focus, and arrows count the outputs off screen. If the
 default output is one of those, the title shows its name and level. Short
-windows drop the bars and show the focused output in words. A window narrower
+windows drop the bars and show the focused output in words, down to a single
+row. A window narrower
 than 10 columns asks you to make it bigger. The footer and help view list only
 the keys that work on the focused output.
 
