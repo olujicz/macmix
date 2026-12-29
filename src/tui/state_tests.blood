@@ -266,6 +266,32 @@ test "a failed write shows the old levels before the list is read again" {
     }
 }
 
+/// Presses the keys on the muted AirPods while a call is under way, fails
+/// that call, and returns what is still written.
+priv fn after_failure(first: Key, keys: Vec<Key>) -> str {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    let state = loaded()
+    let _ = act(mut state, first)
+    let _ = next_job(mut state)
+    state.focus = state.outputs[1].uid.clone()
+    for key in keys { let _ = act(mut state, key) }
+    finish(mut state, "broken", [])
+    provide { macmix.audio.Backend.Recording(log) } { settle(mut state) }
+    macmix.audio.written(move log)
+}
+
+test "a volume that outlives a failed call keeps its unmute" {
+    let both = "volume uid-AirPods\u{202E} Pro 25; mute uid-AirPods\u{202E} Pro false"
+    // A device read that fails, then a write to another output that does.
+    assert after_failure(.Refresh, [.VolumeBy { delta: 5 }]) == both
+    assert after_failure(.VolumeTo { level: 10 }, [.VolumeBy { delta: 5 }]) == both
+    // The other waiting actions are still dropped.
+    assert after_failure(.Refresh, [.VolumeBy { delta: 5 }, .Switch]) == both
+    // Muted again after turning it up: the failure must not leave it sounding.
+    assert after_failure(.Refresh, [.VolumeBy { delta: 5 }, .Mute]) == "volume uid-AirPods\u{202E} Pro 25"
+    assert after_failure(.Refresh, [.Mute]) == ""
+}
+
 test "a slow device list never overwrites a key pressed meanwhile" {
     let state = loaded()
     changed(mut state)
