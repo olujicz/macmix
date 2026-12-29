@@ -11,8 +11,8 @@ Tools (`xcode-select --install`), and the
 that MacMix uses:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh
-sh install.sh --version 0.0.25
+curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh
+sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
