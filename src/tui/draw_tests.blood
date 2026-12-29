@@ -82,7 +82,6 @@ test "a terminal one column wide shows the focused output and how to reach the r
     assert std.text.contains(text, "Speakers")
     assert !std.text.contains(text, "HDMI")
     assert std.text.contains(text, "q quit")
-    assert std.text.contains(screen(state, 9, 24), "Resize")
 }
 
 test "a short terminal keeps the focused output, its level and the footer" {
@@ -137,13 +136,90 @@ test "help lists every binding, and shrinks but keeps the way out" {
     let state = loaded()
     state.help = true
     let full = screen(state, 80, 24)
-    for wanted in ["Keyboard shortcuts", "volume up", "fine down", "coarse up", "silence", "set 0–90%", "next output", "default output", "switch", "mute", "refresh", "? / Esc close help  q quit"] {
+    for wanted in ["Keyboard shortcuts", "volume up", "fine down", "coarse up", "silence", "set 0–90%", "next output", "default output", "switch", "mute", "refresh", "↑ k + =", "↓ j - _", "← h ⇧Tab", "→ l Tab", "m Space", "? Esc close help  q Ctrl+C quit"] {
         assert std.text.contains(full, wanted)
     }
     let short = screen(state, 80, 12)
     assert std.text.contains(short, "↑↓/kj vol")
     assert std.text.contains(short, "?/Esc close")
-    assert std.text.contains(render_screen(state, 80, 2)[0], "? close help · q quit")
+    assert std.text.contains(render_screen(state, 80, 2)[0], "?/Esc close  q quit")
+}
+
+test "help is never cut in a narrow terminal" {
+    let state = loaded()
+    state.help = true
+    // One key per line, each with what it does, and the way out at the end.
+    let narrow = screen(state, 14, 24)
+    for wanted in ["↑↓/kj vol", "←→/hl focus", "m/Space mute", "Enter switch", "r refresh", "Home/End 100/0", "?/Esc close", "q quit"] {
+        assert std.text.contains(narrow, wanted)
+    }
+    for width in 11u64..90 {
+        for height in 2u64..26 {
+            let text = screen(state, width, height)
+            assert !std.text.contains(text, "…")
+            assert std.text.contains(text, "Esc")
+            assert std.text.contains(text, "quit")
+        }
+    }
+}
+
+test "help without outputs lists only what still works" {
+    let state = State.new()
+    receive(mut state, [])
+    state.help = true
+    for size in [(80u64, 24u64), (30, 6), (14, 24)] {
+        let text = screen(state, size.0, size.1)
+        assert std.text.contains(text, "refresh")
+        assert std.text.contains(text, "quit")
+        for absent in ["focus", "output", "switch", "Mouse", "vol", "mute"] { assert !std.text.contains(text, absent) }
+    }
+}
+
+test "a terminal too narrow for a bar still says what the keys change" {
+    let state = loaded()
+    state.focus = state.outputs[1].uid.clone()
+    for width in 9u64..20 {
+        for height in 2u64..12 { assert std.text.contains(screen(state, width, height), "20% muted") }
+    }
+    for width in 5u64..10 {
+        let text = screen(state, width, 24)
+        assert std.text.contains(text, "A")
+        assert std.text.contains(text, "20%")
+    }
+    // A message takes the title's place, not the level's.
+    state.error = "broken"
+    for height in 3u64..12 {
+        let text = screen(state, 10, height)
+        assert std.text.contains(text, "✗ broken")
+        assert std.text.contains(text, "Pro")
+        assert std.text.contains(text, "20% muted")
+    }
+}
+
+test "moving focus or muting never moves the bars" {
+    let state = loaded()
+    for width in 10u64..90 {
+        for height in 9u64..26 {
+            let rows = std.Vec.new<u64>()
+            for i in 0..state.outputs.len() {
+                state.focus = state.outputs[i].uid.clone()
+                rows.push(if layout(state, width, height) is .Some(lay) { lay.bar_rows } else { 0 })
+            }
+            state.outputs[0].muted = .Some(true)
+            state.focus = state.outputs[0].uid.clone()
+            rows.push(if layout(state, width, height) is .Some(lay) { lay.bar_rows } else { 0 })
+            state.outputs[0].muted = .Some(false)
+            for count in rows { assert count == rows[0] }
+        }
+    }
+}
+
+test "a muted output with a fixed volume says it is muted" {
+    let state = State.new()
+    receive(mut state, [macmix.audio.fake_output("HDMI", true, .None, .Some(true))])
+    assert std.text.contains(render_screen(state, 80, 24)[1], "HDMI  ·  fixed  ·  MUTED")
+    receive(mut state, [macmix.audio.fake_output("HDMI", true, .None, .Some(false))])
+    assert std.text.contains(render_screen(state, 80, 24)[1], "HDMI  ·  n/a  ·  FIXED")
 }
 
 test "a loud bar turns amber, then red, from the top" {
@@ -154,6 +230,26 @@ test "a loud bar turns amber, then red, from the top" {
     assert band(100, 1, 10, 0) == .Amber
     assert band(100, 2, 10, 0) == .Green
     assert band(85, 2, 10, 2) == .Amber
+}
+
+test "a bar has the same warning colours at every height" {
+    let state = loaded()
+    for percent in 0u64..101 {
+        state.outputs[0].volume = .Some(percent)
+        for height in 13u64..25 {
+            let red = false
+            let amber = false
+            for line in render_lines(state, 80, height, false) {
+                for piece in line {
+                    if piece.ink == .Red { red = true }
+                    if piece.ink == .Amber { amber = true }
+                }
+            }
+            assert red == (percent >= RED_VOLUME)
+            if percent < AMBER_VOLUME { assert !amber }
+            if percent >= AMBER_VOLUME && !red { assert amber }
+        }
+    }
 }
 
 test "colour is added to the cues, and a terminal without colour loses none" {

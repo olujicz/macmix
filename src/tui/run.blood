@@ -32,6 +32,11 @@ priv fn last_answer(mut state: State, inbox: std.sync.Channel<Msg>) -> bool {
 }
 
 pub fn run() -> u8 needs { macmix.audio.Backend, std.sys.Stdio, macmix.hal.Sys, macmix.hal.WatchSys, macmix.hal.WaitSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    // Checked before anything starts, or a script would get exit code 1 and no reason.
+    if !(std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)) {
+        std.sys.Stdio.eprintln("✗ The mixer needs a terminal. In a script, use a command such as 'macmix status'")
+        return 1
+    }
     // Without change notifications the mixer still works: the clock reads the
     // device list more often, and the failure never reaches the status line.
     let watch: Option<macmix.hal.Watch> = try { .Some(macmix.hal.watch_open()?) } catch { macmix.audio.Failed { .. } => .None }
