@@ -58,6 +58,9 @@ text, the three completion scripts, and `documentation/commands.md`. When you
 change how the mixer works, update its tests and `documentation/mixer.md`. Update
 the README too if it shows what you changed.
 
+If users will notice the change, add a line under `Unreleased` in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Development checks
 
 ```sh
@@ -83,21 +86,26 @@ installer commit in `.github/actions/setup-blood/action.yml`.
 
 Pushing a version tag starts `.github/workflows/release.yml`. It tests and
 builds a binary for Apple silicon, signs and notarizes it, and publishes it as
-a GitHub release. To try the build locally, without signing, run
+a GitHub release, with that version's section of `CHANGELOG.md` as the notes.
+To try the build locally, without signing, run
 `just dist 1.2.3`.
 
 For maintainers:
 
-1. Tag a commit on `main` and push the tag:
+1. In `CHANGELOG.md`, move the `Unreleased` entries under a new heading, such as
+   `## 1.2.3 - 2027-01-31`, and merge that to `main`. The workflow stops if the
+   version has no notes. To preview them, run `scripts/release-notes.sh 1.2.3`.
+
+2. Tag a commit on `main` and push the tag:
 
    ```sh
    git tag v1.2.3
    git push origin v1.2.3
    ```
 
-2. Approve the `release` environment when the workflow asks for it.
+3. Approve the `release` environment when the workflow asks for it.
 
-3. When the release is published, update `Formula/macmix.rb` in
+4. When the release is published, update `Formula/macmix.rb` in
    [olujicz/homebrew-tap](https://github.com/olujicz/homebrew-tap): put the new
    version in `url`, and the checksum from the release's `.sha256` file in
    `sha256`.
