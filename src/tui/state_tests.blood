@@ -435,6 +435,140 @@ test "quitting writes the changes already on screen first" {
     assert writes == "volume uid-Speakers 55; volume uid-Speakers 60; mute uid-Speakers true"
 }
 
+/// Speakers, the default, and AirPods, with the levels and mute given.
+priv fn pair(speakers: u64, muted: bool, airpods: u64) -> Vec<macmix.audio.Device> {
+    [macmix.audio.fake_output("Speakers", true, .Some(speakers), .Some(muted)), macmix.audio.fake_output("AirPods", false, .Some(airpods), .Some(false))]
+}
+
+test "a mute that waited writes the state asked for, not the opposite of a newer one" {
+    // Another app mutes the output while the list is being read.
+    let state = State.new()
+    receive(mut state, pair(50, false, 20))
+    request_load(mut state)
+    let _ = next_job(mut state)
+    let _ = act(mut state, .Mute)
+    finish(mut state, "", pair(50, true, 20))
+    assert next_job(mut state) is .None
+    assert state.outputs[0].muted is .Some(on) && on
+
+    // The same during a volume write, after which the list is read first.
+    let _ = act(mut state, .VolumeBy { delta: -5 })
+    let _ = next_job(mut state)
+    let _ = act(mut state, .Mute)
+    finish(mut state, "", [])
+    assert next_job(mut state) is .Some(.List)
+    finish(mut state, "", pair(45, false, 20))
+    assert next_job(mut state) is .None
+
+    // Pressed twice, it asks for one state and then the other.
+    let twice = State.new()
+    receive(mut twice, pair(50, false, 20))
+    let _ = act(mut twice, .Mute)
+    let _ = act(mut twice, .Mute)
+    assert next_job(mut twice) is .Some(.Mute { muted, .. }) && muted
+    finish(mut twice, "", [])
+    assert next_job(mut twice) is .Some(.List)
+    finish(mut twice, "", pair(50, true, 20))
+    assert next_job(mut twice) is .Some(.Mute { muted, .. }) && !muted
+}
+
+test "a failed write leaves the levels still queued on screen" {
+    let state = State.new()
+    receive(mut state, pair(50, false, 20))
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    let _ = next_job(mut state)
+    let _ = act(mut state, .FocusNext)
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    finish(mut state, "broken", [])
+    assert level(state, 0) == 50
+    assert level(state, 1) == 25
+    // The next key counts from the level on screen, so no step is lost.
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    assert next_job(mut state) is .Some(.List)
+    finish(mut state, "", pair(50, false, 20))
+    assert next_job(mut state) is .Some(.Volume { percent, .. }) && percent == 30
+    // With nothing queued behind it, a failure goes back to the first level.
+    finish(mut state, "broken", [])
+    assert level(state, 1) == 20
+}
+
+test "losing the focused output says so, and holds the keys meant for it" {
+    let state = State.new()
+    receive(mut state, pair(50, true, 20))
+    let _ = act(mut state, .FocusNext)
+    request_load(mut state)
+    let _ = next_job(mut state)
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    let _ = act(mut state, .Mute)
+    let speakers: Vec<macmix.audio.Device> = [macmix.audio.fake_output("Speakers", true, .Some(50), .Some(true))]
+    finish(mut state, "", move speakers)
+    assert state.focus == "uid-Speakers"
+    // What was waiting for the lost output is not sent anywhere.
+    assert next_job(mut state) is .None
+    for key in [Key.VolumeBy { delta: 5 }, .VolumeTo { level: 90 }, .Mute, .Switch] { let _ = act(mut state, key) }
+    let _ = mouse(mut state, terminal.MOUSE_SCROLL_UP, 0, 0, 0)
+    let _ = mouse(mut state, terminal.MOUSE_PRESS, 0, 40, 4)
+    assert next_job(mut state) is .None
+    assert level(state, 0) == 50
+    assert std.text.contains(screen(state, 80, 24), "! AirPods is gone. Focus moved to Speakers")
+    // The message outlasts the hold; the next key then works and clears it.
+    for _ in 0..HOLD_TICKS { let _ = tick(mut state) }
+    assert std.text.contains(screen(state, 80, 24), "! AirPods is gone")
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    assert level(state, 0) == 55
+    assert state.warning == ""
+}
+
+test "choosing an output ends the hold, and a list without a loss starts none" {
+    let state = State.new()
+    receive(mut state, pair(50, false, 20))
+    assert state.warning == ""
+    receive(mut state, pair(60, false, 20))
+    assert state.warning == ""
+    let _ = act(mut state, .FocusNext)
+    receive(mut state, [macmix.audio.fake_output("Speakers", true, .Some(50), .Some(false)), macmix.audio.fake_output("HDMI", false, .Some(10), .None)])
+    let _ = act(mut state, .FocusNext)
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    assert next_job(mut state) is .Some(.Volume { uid, .. }) && uid == "uid-HDMI"
+}
+
+test "while quitting the screen says so, and the mouse changes nothing" {
+    let state = State.new()
+    receive(mut state, pair(50, false, 20))
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    let _ = next_job(mut state)
+    let _ = act(mut state, .Quit)
+    for _ in 0..50 { let _ = tick(mut state) }
+    for col in 0u64..80 { let _ = mouse(mut state, terminal.MOUSE_PRESS, 0, col, 6) }
+    assert state.focus == "uid-Speakers"
+    assert state.drag is .None
+    for height in 1..25 { assert std.text.contains(screen(state, 80, height), "Finishing changes… q to quit now") }
+}
+
+test "a change that fails while quitting is reported after the mixer closes" {
+    let state = State.new()
+    receive(mut state, pair(50, false, 20))
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    let _ = next_job(mut state)
+    let _ = act(mut state, .FocusNext)
+    let _ = act(mut state, .VolumeBy { delta: 5 })
+    let _ = act(mut state, .Quit)
+    finish(mut state, "it broke", [])
+    assert !ready_to_quit(state)
+    // A later write that works does not hide it.
+    assert next_job(mut state) is .Some(.Volume { .. })
+    finish(mut state, "", [])
+    assert ready_to_quit(state)
+    assert farewell(state, true) == "it broke"
+
+    // An error already seen on screen is not repeated.
+    let seen = State.new()
+    receive(mut seen, pair(50, false, 20))
+    seen.error = "old"
+    assert act(mut seen, .Quit) == .Quit
+    assert farewell(seen, true) == ""
+}
+
 test "quitting never waits for a read, and a failed write does not hold it" {
     let state = loaded()
     request_load(mut state)

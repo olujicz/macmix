@@ -1,0 +1,35 @@
+namespace macmix.screen
+
+/// A mixer with one call under way: a volume write, or a read of the list.
+priv fn waiting(write: bool) -> State {
+    let state = loaded()
+    if write { let _ = act(mut state, .VolumeBy { delta: 5 }) } else { request_load(mut state) }
+    let _ = next_job(mut state)
+    state
+}
+
+test "the result that comes after the screen closed is still taken in" {
+    let inbox = std.sync.Channel.new<Msg>(4)
+    defer std.sync.Channel.release(inbox)
+    let state = waiting(true)
+    let _ = act(mut state, .Quit)
+    let _ = inbox.send(.Tick)
+    let _ = inbox.send(.Changed)
+    let _ = inbox.send(.Finished { failure: "it broke", devices: [] })
+    assert last_answer(mut state, inbox)
+    assert farewell(state, true) == "it broke"
+    // Nothing under way: nothing to wait for.
+    assert last_answer(mut state, inbox)
+}
+
+test "a call that never comes back does not hold the exit" {
+    let inbox = std.sync.Channel.new<Msg>(4)
+    defer std.sync.Channel.release(inbox)
+    let writing = waiting(true)
+    assert !last_answer(mut writing, inbox)
+    assert farewell(writing, false) == "Core Audio did not answer, so the last change may not have been made"
+    // A lost read changed nothing, so there is nothing to say.
+    let reading = waiting(false)
+    assert !last_answer(mut reading, inbox)
+    assert farewell(reading, false) == ""
+}

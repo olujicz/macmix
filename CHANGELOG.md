@@ -6,6 +6,15 @@ line: GitHub shows a line break inside a bullet as a real one.
 
 ## Unreleased
 
+### Fixed
+
+- Pressing `m` while the mixer is busy no longer unmutes an output that another app has just muted.
+- Quitting the mixer no longer hangs when Core Audio stops answering. It closes after a second and says if the last change may not have been made.
+- A change that fails while the mixer is quitting is now printed in your shell, with exit code 1. It used to be lost.
+- "Finishing changes…" stays on screen until the mixer closes, and the mouse no longer moves focus in the meantime.
+- When the focused output disappears, the mixer says where focus went and ignores volume, mute and switch keys for about a second, so a held key cannot change the new output.
+- A failed volume change no longer resets the level shown for other outputs that are still waiting to be changed.
+
 ## 0.2.1 - 2026-12-29
 
 ### Fixed

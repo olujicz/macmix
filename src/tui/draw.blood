@@ -369,6 +369,8 @@ priv fn title_line(state: State, default_shown: bool, width: u64) -> Vec<Span> {
 
 priv fn status_line(state: State) -> Vec<Span> {
     if state.error.len() > 0 { return [span("✗ ${state.error}", .Error)] }
+    // Keys do nothing while quitting, so this stays until the mixer closes.
+    if state.quitting { return [span("Finishing changes… q to quit now", .Notice)] }
     if state.warning.len() > 0 { return [span("! ${state.warning}", .Amber)] }
     if state.notice.len() > 0 { return [span(state.notice, .Notice)] }
     []
