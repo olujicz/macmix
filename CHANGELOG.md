@@ -6,6 +6,8 @@ line: GitHub shows a line break inside a bullet as a real one.
 
 ## Unreleased
 
+## 0.2.2 - 2026-12-29
+
 ### Fixed
 
 - Pressing `m` while the mixer is busy no longer unmutes an output that another app has just muted.
