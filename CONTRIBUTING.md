@@ -69,8 +69,12 @@ just check
 
 This runs the checks CI runs: `blood check` for types and ownership,
 `blood lint`, and the tests with the thread sanitizer. Each step also has its
-own recipe: `typecheck`, `lint`, and `test-race`. CI also builds the release
-binary.
+own recipe: `typecheck`, `lint`, and `test-race`.
+
+On pull requests CI runs them on Linux, which skips the tests that call Core
+Audio, so run `just check` on a Mac before you push. After a merge to `main`, CI
+also runs every test and builds the release binary on a Mac. To do that for a
+branch in this repository, run `gh workflow run ci.yml --ref BRANCH`.
 
 For focused work, run the tests whose names contain some text:
 
