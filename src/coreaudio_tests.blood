@@ -24,6 +24,7 @@ test "an error never carries control characters from a UID" {
 }
 
 /// These two read the machine's real devices, and change nothing.
+@target(os: "macos")
 test "the device list holds usable outputs" {
     provide { Sys, Controls.Hardware } {
         let devices = list() ?? []
@@ -38,6 +39,7 @@ test "the device list holds usable outputs" {
     }
 }
 
+@target(os: "macos")
 test "a write to an unknown output is refused" {
     provide { Sys, Controls.Hardware } {
         let failed: u64 = 0
@@ -48,6 +50,7 @@ test "a write to an unknown output is refused" {
     }
 }
 
+@target(os: "macos")
 test "following outputs twice listens to each control once, and lets go again" {
     provide { Sys, WatchSys, std.os.Libc } {
         let watch = try { watch_open()? } catch { macmix.audio.Failed { .. } => return }
@@ -65,6 +68,7 @@ test "following outputs twice listens to each control once, and lets go again" {
     }
 }
 
+@target(os: "macos")
 test "the listener wakes a waiting reader and never blocks on a full pipe" {
     provide { WatchSys, WaitSys, std.os.Libc } {
         let fds: Vec<i32> = [-1, -1]
